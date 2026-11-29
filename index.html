@@ -86,6 +86,7 @@ input[type=text],input[type=password],select,textarea{font:inherit;font-size:15p
 textarea{min-height:90px;resize:vertical}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .row>label{flex:1 1 200px}
+label.kd[hidden]{display:none}    /* 懇談・面接の時だけ使う設定。授業の科目を選んでいる間は隠す */
 .hint{font-size:12px;color:var(--muted);margin:0}
 .notice{font-size:13px;color:var(--muted);padding:10px 12px}
 .sysnote{font-size:13px;color:var(--muted);margin:0 0 8px;padding-left:6px}
@@ -210,14 +211,14 @@ body.quiet .qitem.weak{color:var(--muted)}
     <div class="row">
       <label>無音と見なす秒数<select id="silence"><option value="0.5">0.5</option><option value="0.6" selected>0.6</option><option value="0.8">0.8</option><option value="1.0">1.0</option></select></label>
       <label><span>疑い（橙）にも回答候補</span><select id="answerWeak"><option value="yes" selected>出す</option><option value="no">出さない</option></select></label>
-      <label><span>検知した質問の欄</span><select id="qShow"><option value="show" selected>出す</option><option value="kondan">懇談の時は隠す</option><option value="hide">いつも隠す</option></select></label>
+      <label><span>検知した質問の欄</span><select id="qShow"><option value="show" selected>出す</option><option value="kondan">懇談・面接の時は隠す</option><option value="hide">いつも隠す</option></select></label>
       <label><span>音の入力</span><select id="audioIn"><option value="mic" selected>マイク（教室）</option><option value="pc">PCの音（Zoomなど。WindowsのChromeかEdgeだけ）</option></select></label>
       <label><span>マイクの音声処理</span><select id="rawMic"><option value="raw" selected>切る（遠くの声向け）</option><option value="auto">端末に任せる</option></select></label>
       <label><span>表示</span><select id="quiet"><option value="no" selected>通常</option><option value="yes">目立たない（バー非表示・点滅なし・黄色は下線だけ）</option></select></label>
       <label><span>文字起こしに用語を渡す</span><select id="asrVocab"><option value="no" selected>渡さない（素の文字起こし）</option><option value="yes">レジュメの用語を渡す（無音時に捏造しやすい）</option></select></label>
       <label><span>話している途中から文字を出す</span><select id="live"><option value="yes" selected>出す（Gemini のリアルタイム。確定の文は今までどおり）</option><option value="no">出さない</option></select></label>
-      <label><span>次に来そうな問いを出す</span><select id="follow"><option value="yes" selected>出す（懇談の時だけ。答えの下に2つまで）</option><option value="no">出さない</option></select></label>
-      <label><span>聞きたい事と深掘りの問い</span><select id="want"><option value="opus" selected>出す（懇談の時だけ。深掘りは裏で Claude Opus が作る）</option><option value="sonnet">出す（深掘りは Claude Sonnet。安い）</option><option value="list">一覧だけ出す（裏の呼び出しをしない）</option><option value="no">出さない</option></select></label>
+      <label class="kd"><span>次に来そうな問いを出す</span><select id="follow"><option value="yes" selected>出す（答えの下に2つまで）</option><option value="no">出さない</option></select></label>
+      <label class="kd"><span>聞きたい事と深掘りの問い</span><select id="want"><option value="opus" selected>出す（深掘りは裏で Claude Opus が作る）</option><option value="sonnet">出す（深掘りは Claude Sonnet。安い）</option><option value="list">一覧だけ出す（裏の呼び出しをしない）</option><option value="no">出さない</option></select></label>
       <label><span>録音も残す</span><select id="rec"><option value="yes" selected>残す（停止後に「録音を保存」で書き出す）</option><option value="no">残さない</option></select></label>
     </div>
     <div class="row">
@@ -273,6 +274,10 @@ function switchCourse(name){    // 科目を替える。資料もその科目の
   if (isKondan(prev) !== isKondan(name)) cfg.audioIn = isKondan(name) ? 'pc' : 'mic';    // 懇談はPCの音、授業はマイクに戻す
 }
 const NF = { course:'', by:{}, dirty:false };    // 設定を開いている間だけの置き場（保存するまで cfg.notesBy には入れない）
+function kdRowsApply(){    // 懇談・面接の時だけ使う設定（次に来そうな問い・聞きたい事）は、設定の中の科目名が懇談か面接の時だけ見せる。隠れていても値はそのまま保存される
+  const kd = isKondan(notesKey($('course').value));
+  for (const el of document.querySelectorAll('#dlg label.kd')) el.hidden = !kd;
+}
 function courseChangedInForm(){    // 設定の中で科目名を替えたら、資料の欄をその科目の物に入れ替える
   const c = notesKey($('course').value); if (c === NF.course) return;
   const e = NF.by[c] || cfg.notesBy[c];
@@ -285,7 +290,7 @@ function courseChangedInForm(){    // 設定の中で科目名を替えたら、
     NF.dirty = false;
   }
   if (isKondan(NF.course) !== isKondan(c)) { const a = $('audioIn'); if (a) a.value = isKondan(c) ? 'pc' : 'mic'; }
-  NF.course = c; updateNotesInfo();
+  NF.course = c; updateNotesInfo(); kdRowsApply();
 }
 
 /* ---------------- 科目名の自動既定（授業開始の10分前〜10分後） ----------------
@@ -331,7 +336,7 @@ function buildCoursePick(){
   const sel = $('coursePick'); if (!sel) return;
   fillCoursePick();
   sel.addEventListener('change', () => { const v = sel.value; const inp = $('course'); if (!inp) return; if (v) { inp.value = v; courseChangedInForm(); } else { inp.focus(); inp.select(); } });
-  const inp = $('course'); if (inp) { inp.addEventListener('input', syncCoursePick); inp.addEventListener('change', courseChangedInForm); }
+  const inp = $('course'); if (inp) { inp.addEventListener('input', syncCoursePick); inp.addEventListener('input', kdRowsApply); inp.addEventListener('change', courseChangedInForm); }
 }
 function syncCoursePick(){
   const sel = $('coursePick'); const inp = $('course'); if (!sel || !inp) return;
@@ -355,7 +360,7 @@ function autoCourse(){
   }
 }
 function applyQuiet(){ document.body.classList.toggle('quiet', cfg.quiet === 'yes'); }
-function cfgToForm(){ for (const k of ['course','gkey','akey','asrModel','okey','llm','silence','answerWeak','qShow','rawMic','audioIn','quiet','rec','asrVocab','live','follow','want','ghtoken','notes']) { const el = $(k); if (el) el.value = cfg[k] || ''; } NF.course = notesKey(cfg.course); NF.by = {}; NF.dirty = false; fillCoursePick(); syncCoursePick(); updateNotesInfo(); }
+function cfgToForm(){ for (const k of ['course','gkey','akey','asrModel','okey','llm','silence','answerWeak','qShow','rawMic','audioIn','quiet','rec','asrVocab','live','follow','want','ghtoken','notes']) { const el = $(k); if (el) el.value = cfg[k] || ''; } NF.course = notesKey(cfg.course); NF.by = {}; NF.dirty = false; fillCoursePick(); syncCoursePick(); updateNotesInfo(); kdRowsApply(); }
 function formToCfg(){ for (const k of ['course','gkey','akey','asrModel','okey','llm','silence','answerWeak','qShow','rawMic','audioIn','quiet','rec','asrVocab','live','follow','want','ghtoken','notes']) { const el = $(k); if (el) cfg[k] = (el.value || '').trim(); } for (const k in NF.by) { if (k !== notesKey(cfg.course)) notesPut(k, (NF.by[k].text || '').trim(), NF.by[k].name); } notesPut(cfg.course, cfg.notes, cfg.notesName); }
 function updateNotesInfo(){ const n = ($('notes').value || '').length; $('notesInfo').textContent = n ? ('レジュメ ' + n.toLocaleString() + ' 文字' + (cfg.notesName ? '（' + cfg.notesName + '）' : '')) : 'レジュメなし'; }
 
