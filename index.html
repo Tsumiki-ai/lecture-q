@@ -303,11 +303,32 @@ const TIMETABLE = [
   { from:'2026-11-30', to:'2027-02-07', dow:6, hm:'16:50', name:'工業簿記' },
   { from:'2026-11-30', to:'2027-02-07', dow:0, hm:'13:00', name:'所得税法' },
 ];
+function courseBuiltin(){    // 元から並んでいる科目（懇談用の既定と、時間割の科目）
+  const preset = ['EY懇談'];    // 懇談用の科目。最初から並べる（資料はこのブラウザの中にだけ置く。ページには入れない）
+  return preset.concat(Array.from(new Set(TIMETABLE.map(t => t.name))).filter(n => preset.indexOf(n) < 0));
+}
+function courseNames(){    // 設定の一覧に出す科目名
+  const names = courseBuiltin();
+  for (const k of Object.keys(cfg.notesBy || {})) if (k && names.indexOf(k) < 0) names.push(k);    // 資料を覚えている科目（ほかの懇談など）も選べる
+  return names;
+}
+function courseDrop(name){    // 科目の資料を消して保存する（?notesDrop の入口から）。資料だけで一覧に出ていた科目は、一覧からも消える。戻り値は、今使っている科目名
+  delete cfg.notesBy[name];
+  try { if (fhOk()) fhDel(name).catch(() => {}); } catch (e) {}    // ファイルとのつなぎも外す
+  if (notesKey(cfg.course) === name) {
+    if (courseBuiltin().indexOf(name) >= 0) { cfg.notes = ''; cfg.notesName = ''; }    // 元から並んでいる科目は、名前が残る。資料だけ空にする
+    else {    // 一覧から消えるので、一覧の先頭の科目に替える
+      const next = courseNames()[0] || ''; const e = cfg.notesBy[next];
+      if (isKondan(name) !== isKondan(next)) cfg.audioIn = isKondan(next) ? 'pc' : 'mic';
+      cfg.course = next; cfg.notes = e ? (e.text || '') : ''; cfg.notesName = e ? (e.name || '') : '';
+    }
+  }
+  saveCfg();
+  return notesKey(cfg.course);
+}
 function fillCoursePick(){
   const sel = $('coursePick'); if (!sel) return;
-  const preset = ['EY懇談'];    // 懇談用の科目。最初から並べる（資料はこのブラウザの中にだけ置く。ページには入れない）
-  const names = preset.concat(Array.from(new Set(TIMETABLE.map(t => t.name))).filter(n => preset.indexOf(n) < 0));
-  for (const k of Object.keys(cfg.notesBy || {})) if (k && names.indexOf(k) < 0) names.push(k);    // 資料を覚えている科目（ほかの懇談など）も選べる
+  const names = courseNames();
   sel.innerHTML = '';
   for (const n of names) { const o = document.createElement('option'); o.value = n; o.textContent = n; sel.appendChild(o); }
   const other = document.createElement('option'); other.value = ''; other.textContent = 'その他（自由入力。名前に「懇談」か「面接」を入れると懇談用になる）'; sel.appendChild(other);
@@ -1533,6 +1554,23 @@ async function importNotesFromUrl(){
     fetch(src.replace(/[^/]*$/, '') + 'done', { cache:'no-store' }).catch(() => {});
   } catch (e) { setStatus('資料を取り込めなかった: ' + e.message); }
 }
+/* ?notesDrop=科目名 を付けて開くと、確かめの窓を出してから、その科目の資料をこのブラウザから消す（資料だけで一覧に出ていた科目は、一覧からも消える）。
+   &notesDone=http://127.0.0.1:ポート/… が付いていれば、結果をそこへ知らせる（このPCの中だけ。r=ok 消した／r=cancel やめた／r=none 消す資料が無い／r=busy 聞き取り中）。 */
+function dropCourseFromUrl(){
+  let q; try { q = new URLSearchParams(location.search); } catch (e) { return; }
+  const name = notesKey(q.get('notesDrop')); if (!name) return; const done = q.get('notesDone') || '';
+  try { history.replaceState(null, '', location.pathname); } catch (e) {}
+  const tell = (r) => { if (/^http:\/\/(127\.0\.0\.1|localhost):\d+\//.test(done)) fetch(done + (done.indexOf('?') < 0 ? '?' : '&') + 'r=' + r, { cache:'no-store' }).catch(() => {}); };
+  loadCfg(); const e = cfg.notesBy[name]; const builtin = courseBuiltin().indexOf(name) >= 0;
+  if (!e) { setStatus('「' + name + '」には、消す資料が無い' + (builtin ? '（元から並んでいる科目）' : '（一覧に無い）')); tell('none'); return; }
+  if (A.running && name === notesKey(cfg.course)) { setStatus('聞き取りの最中は、今使っている科目は消せない'); tell('busy'); return; }
+  const n = (e.text || '').length;
+  let msg = '「' + name + '」の資料（' + n.toLocaleString() + ' 文字）を、このブラウザから消す？';
+  msg += builtin ? '\n元から並んでいる科目なので、名前は一覧に残る。' : '\n科目の一覧からも消える。';
+  if (!confirm(msg)) { setStatus('科目を消すのをやめた'); tell('cancel'); return; }
+  const now = courseDrop(name); cfgToForm();
+  setStatus('「' + name + '」の資料を消した' + (builtin ? '' : '（一覧からも消えた）') + '。今の科目は「' + (now || 'なし') + '」'); tell('ok');
+}
 $('btnStart').addEventListener('click', startClick);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && A.running) { holdWake(); recover('スリープから復帰'); } });
 window.addEventListener('pageshow', () => { if (A.running) { holdWake(); recover('ページ復帰'); } });
@@ -1543,7 +1581,7 @@ buildCoursePick(); autoCourse(); setInterval(autoCourse, 60000);
 if (cfg.asrModel === 'gstt') { cfg.asrModel = 'gemini-3.5-flash'; delete cfg.sa; saveCfg(); }
 if (!cfg.llmV2) { if (cfg.llm === 'claude') cfg.llm = 'sonnet'; cfg.llmV2 = 1; saveCfg(); }
 if (!cfg.weakV2) { cfg.answerWeak = 'yes'; cfg.weakV2 = 1; saveCfg(); }    // 2026-10-11 疑いにも回答候補を既定で出す（保存済み設定も一度だけ）    // 2026-10-11 回答候補の既定を Sonnet に（保存済み設定も一度だけ）    // Google Speech-to-Text は撤去（2026-10-11）    // 2026-10-11 録音の既定をオンに（保存済みの設定も一度だけ切り替える）
-applyQuiet(); cfgToForm(); restoreLog(); recCheck(); gistLoad(); updateGistInfo(); const importing = /[?&]notesFrom=/.test(location.search); importNotesFromUrl();
+applyQuiet(); cfgToForm(); restoreLog(); recCheck(); gistLoad(); updateGistInfo(); const importing = /[?&]notes(From|Drop)=/.test(location.search); importNotesFromUrl(); dropCourseFromUrl();
 linkedReload().then((m) => { if (m && !A.running && !$('dlg').open) cfgToForm(); }).catch(() => {});    // つないである資料のファイルを、許可があれば読み直す
 if (cfg.gkey && !importing) setStatus((cfg.audioIn === 'pc' ? '準備OK。開始を押すと共有の画面が出る。画面の絵を押して選び、「システムの音声を含めて共有する」をオンにして共有' : '準備OK。開始を押すとマイクの許可を求める') + (cfg.course ? '（' + cfg.course + '）' : ''));
 })();
