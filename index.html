@@ -71,6 +71,7 @@ main{flex:1;display:grid;grid-template-columns:minmax(0,3fr) minmax(300px,2fr);g
 .ans .q{font-size:12px;color:var(--q);margin:0 0 4px}
 .ans .judge{font-size:12px;color:var(--ans);margin:0 0 4px}
 .ans .a{font-size:19px;font-weight:700;margin:0 0 6px}
+.ans .tie{font-size:16px;margin:2px 0 8px;padding:5px 9px;border-left:2px dashed var(--ans);background:rgba(128,203,196,.07);border-radius:0 6px 6px 0}    /* つなぎ（懇談・面接の時。答えの後に続けて言える1文） */
 .ans p{margin:0 0 4px;font-size:15px}
 .ans .err{color:var(--danger);font-size:13px}
 .ans .thinking{color:var(--muted);font-size:14px}
@@ -820,7 +821,7 @@ function handleSegment(tx, lat, proc, sec){
   A.recent.push('[' + ts + '] ' + tx); if (A.recent.length > 40) A.recent.shift();
   let qid = null; const minLevel = cfg.answerWeak === 'yes' ? 1 : 2;
   if (cfg.llm !== 'off' && lv >= minLevel && !(tx === A.lastSent[0] && Date.now() - A.lastSent[1] < 10000)) {
-    qid = ++A.qid; A.lastSent = [tx, Date.now()]; const ctx = A.recent.slice(0, -1).slice(-24).join('\n'); askAnswer(qid, tx, ctx);
+    qid = ++A.qid; A.lastSent = [tx, Date.now()]; const ctx = A.recent.slice(0, -1).slice(-24).join('\n'); askAnswer(qid, tx, ctx, false, undefined, isKondan() ? ctxAll() : '');
   }
   A.lines.push({ kind:'seg', t: now, text: tx, level: lv }); scheduleLogSave();
   const tr = $('transcript'); const notice = tr.querySelector('.notice'); if (notice) notice.remove();
@@ -914,12 +915,14 @@ function forceAsk(tx, ts, alt, mark, live, extra){
   // 文脈はその文より前の直近10文
   const idx = A.recent.findIndex(r => r.endsWith(' ' + tx)); const before = idx >= 0 ? A.recent.slice(0, idx) : (live ? A.recent.slice() : A.recent.slice(0, -1));
   const qs = A.lines.filter(l => ((l.kind === 'seg' && l.level) || l.kind === 'manual') && l.text !== tx).slice(-5).map(l => '[' + (l.t instanceof Date ? hhmmss(l.t) : '') + '] ' + l.text).join('\n');
-  const ctx = before.slice(-24).join('\n') + (qs ? '\n\n【少し前に検知した質問（古い→新しい）。指名された文はこの流れの続き】\n' + qs : '') + (extra ? '\n\n' + extra : '');
+  const tail = (qs ? '\n\n【少し前に検知した質問（古い→新しい）。指名された文はこの流れの続き】\n' + qs : '') + (extra ? '\n\n' + extra : '');
+  const ctx = before.slice(-24).join('\n') + tail;
+  const kctx = isKondan() ? ctxAll(idx >= 0 ? tx : null) + tail : '';    // 懇談は、指名された文より前の発言を全部送る
   const q = document.createElement('p'); q.className = 'qitem'; q.dataset.text = tx; q.dataset.ts = ts; q.innerHTML = '<span class="ts">' + ts + '</span><span></span>'; q.querySelector('span:last-child').textContent = mark + tx; $('qlog').appendChild(q); $('qlog').scrollTop = $('qlog').scrollHeight;
   A.nq++; $('count').textContent = '質問 ' + A.nq + ' 件';
   const a = document.createElement('div'); a.className = 'ans'; a.id = 'ans' + qid; a.dataset.text = tx; a.dataset.ts = ts; a.innerHTML = '<p class="q"></p><p class="thinking">考え中…</p>'; a.querySelector('.q').textContent = 'Q: ' + mark + (alt ? '別の答え: ' : '') + tx; a.dataset.mine = '1'; if (extra) { a.dataset.mark = mark; a.classList.add('pre'); } $('alog').appendChild(a); alogAdded(a, true);    // 先回りの箱は、答えが入った後も印（↪）と破線で見分けられるようにする
   A.lines.push({ kind:'manual', t:new Date(), text: tx }); scheduleLogSave();
-  askAnswer(qid, tx, ctx, true, alt);
+  askAnswer(qid, tx, ctx, true, alt, kctx);
 }
 $('transcript').addEventListener('click', (e) => { if (C.fired) { C.fired = false; return; } const p = e.target.closest('.line'); if (p) manualAsk(p); });
 
@@ -1079,7 +1082,7 @@ function restoreLog(){
     } else if (l.kind === 'answer') {
       A.lines.push({ kind:'answer', q: l.q, answer: l.answer, sec: l.sec });
       const box = document.createElement('div'); box.className = 'ans'; box.dataset.text = l.q || lastQ; box.innerHTML = '<p class="q"></p>'; box.querySelector('.q').textContent = 'Q: ' + (l.q || lastQ) + '　（' + l.sec + '秒）';
-      for (const ln of String(l.answer || '').split('\n')) { if (!ln.trim()) continue; const p = document.createElement('p'); if (ln.startsWith('判定')) p.className = 'judge'; else if (ln.startsWith('答え') || ln.startsWith('別解')) p.className = 'a'; else if (ln.startsWith('[失敗')) p.className = 'err'; p.textContent = ln; box.appendChild(p); }
+      for (const ln of String(l.answer || '').split('\n')) { if (!ln.trim()) continue; const p = document.createElement('p'); if (ln.startsWith('判定')) p.className = 'judge'; else if (ln.startsWith('答え') || ln.startsWith('別解')) p.className = 'a'; else if (ln.startsWith('つなぎ')) p.className = 'tie'; else if (ln.startsWith('[失敗')) p.className = 'err'; p.textContent = ln; box.appendChild(p); }
       $('alog').appendChild(box);
     }
   }
@@ -1138,16 +1141,16 @@ $('btnRec').addEventListener('click', recSave);
 
 /* ---------------- 回答候補 ---------------- */
 const ROLE_LECTURE = (course) => 'あなたは大学院の授業「' + (course || '（科目名未指定）') + '」を受けている学生の補助者です。先生の発言のリアルタイム文字起こし（誤変換あり）が渡されます。\n1行目に判定を書く: 「判定: 質問」か「判定: 質問ではない」。学生への問いかけ、確認、修辞的な問い、一般知識の質問はすべて「質問」。迷ったら「質問」。\n「質問」なら、その場で口頭で答えるための案を必ず続ける。配付資料に無い内容でも一般知識で答える。時事（現職の人名・最新の数値など）も「分からない」「後で確認」と逃げず、知っている範囲で最も新しい答えを名指しし、「○年○月時点の知識」と一言添える:\n答え: 結論だけを1文（30字前後）\n補足: 根拠や用語を2行以内\n別解: 答えの候補が複数あるときだけ、もう1つの有力候補を1文（無ければ省く）\n根拠: 配付資料の該当箇所（ページ番号や見出し）。資料に無ければ「資料外（一般知識）」\n全体で7行以内・170字程度。文字起こしの誤りは文脈から補って解釈する。見出し語（判定／答え／補足／根拠）以外の装飾は付けない。';
-const ROLE_KONDAN = (course) => 'あなたは、就職活動中の学生（公認会計士試験の合格者）の補助者です。学生は今、監査法人の方とのオンラインの懇談「' + course + '」に出ています。相手の方の発言のリアルタイム文字起こし（誤変換あり）が渡されます。学生本人の声は入っていません。\n【本人の資料】に、学生の経歴、提出したES、用意してある答え、これまでに相手の法人から聞いた話、出さないと決めた話、まだ聞きたい事が入っています。\n1行目に判定を書く: 「判定: 質問」か「判定: 質問ではない」。相手が学生に尋ねている・確かめている・意見や希望を求めている発言は「質問」。相手が自分の説明の途中で言う確認（「〜なんですよね」「〜ですかね」「聞いたことありますかね」）も、学生が返事をする場面なので「質問」。迷ったら「質問」。\n「質問」なら、学生がその場で口に出す答えの案を必ず続ける:\n答え: 学生の言葉（です・ます）で1〜2文。資料の「決めてある言い方」や想定問答に当てはまる物があれば、その文を使う（長ければ要点の1〜2文に縮める）。資料に無い経験・数字・固有名詞を作らない。資料に答えが無い問いは、分かる範囲だけの短い返事にする。\n補足: 答える時の注意を1行（「案（本人の確認前）」の言い方を使った時は「案」と書く。資料の「出さない話」に触れそうな時はそれを書く。無ければ省く）\n聞き返し: 答えた後に学生から続けて聞くと良い問いを1つ。資料の「まだ答えが出ていない、聞きたい事」から、話の流れに合う物を選ぶ（無ければ省く）\n根拠: 資料のどの見出し・どの問いに基づくか。資料に無ければ「資料外」\n全体で7行以内・200字程度。文字起こしの誤りは文脈から補って解釈する。見出し語（判定／答え／補足／聞き返し／根拠）以外の装飾は付けない。';
-const FORCE_KONDAN = (q) => '【学生がタップして指名した発言（必ず答える）】\n' + q + '\n\n学生がこの発言を自分で選んで助けを求めている。質問かどうかの判定はしない。1行目は必ず「判定: 質問（指名）」と書く。指名された発言が学生への問いなら、2行目から 答え・補足・聞き返し・根拠 を書く。相手の方の説明（問いではない）なら、「答え:」に、その説明への学生の受け答えを1文（要点を確かめる返事）、「補足:」に、分かりにくい用語の説明を1〜2行、「聞き返し:」に、続けて聞くと良い問いを1つ書く。';
+const ROLE_KONDAN = (course) => 'あなたは、就職活動中の学生（公認会計士試験の合格者）の補助者です。学生は今、監査法人の方とのオンラインの懇談「' + course + '」に出ています。相手の方の発言のリアルタイム文字起こし（誤変換あり）が渡されます。学生本人の声は入っていません。\n【本人の資料】に、学生の経歴、提出したES、用意してある答え、これまでに相手の法人から聞いた話、出さないと決めた話、まだ聞きたい事が入っています。\n1行目に判定を書く: 「判定: 質問」か「判定: 質問ではない」。相手が学生に尋ねている・確かめている・意見や希望を求めている発言は「質問」。相手が自分の説明の途中で言う確認（「〜なんですよね」「〜ですかね」「聞いたことありますかね」）も、学生が返事をする場面なので「質問」。迷ったら「質問」。\n「質問」なら、学生がその場で口に出す答えの案を必ず続ける:\n答え: 学生の言葉（です・ます）で1〜2文。資料の「決めてある言い方」や想定問答に当てはまる物があれば、その文を使う（長ければ要点の1〜2文に縮める）。資料に無い経験・数字・固有名詞を作らない。資料に答えが無い問いは、分かる範囲だけの短い返事にする。\nつなぎ: 文字起こしの中で相手の方が実際に話した事（相手の方の担当、チームの形、相手の方が使った言葉）のうち、上の答えと合う物がある時だけ、それを受けて、答えの後に続けて言える1文を書く（例:「先ほど伺った〜」）。言うかどうかは学生がその場で選ぶので、答えの文は変えずに、ここに分けて書く。この行に書くのは、学生がそのまま口に出す1文だけ。学生への注意や説明、答えの続きや言い直しは、この行に書かない（注意は補足に書く）。相手の方がまだ挨拶しか話していない時、文字起こしが無い時、合う物が無い時は、この行そのものを書かない。資料に無い経験・数字・固有名詞を作らない（相手の方が話した事は使ってよい）。\n補足: 答える時の注意を1行（「案（本人の確認前）」の言い方を使った時は「案」と書く。資料の「出さない話」に触れそうな時はそれを書く。無ければ省く）\n聞き返し: 答えた後に学生から続けて聞くと良い問いを1つ。資料の「まだ答えが出ていない、聞きたい事」から、話の流れに合う物を選ぶ。文字起こしの中で相手の方がもう話した事は聞かない（無ければ省く）\n根拠: 資料のどの見出し・どの問いに基づくか。資料に無ければ「資料外」\n全体で8行以内・260字程度。文字起こしの誤りは文脈から補って解釈する。見出し語（判定／答え／つなぎ／補足／聞き返し／根拠）以外の装飾は付けない。省く行は、見出し語ごと書かない（「省く」「なし」とも書かない）。';
+const FORCE_KONDAN = (q) => '【学生がタップして指名した発言（必ず答える）】\n' + q + '\n\n学生がこの発言を自分で選んで助けを求めている。質問かどうかの判定はしない。1行目は必ず「判定: 質問（指名）」と書く。指名された発言が学生への問いなら、2行目から 答え・つなぎ・補足・聞き返し・根拠 を書く（つなぎは、相手の方が話した事に、答えと合う物がある時だけ）。相手の方の説明（問いではない）なら、「答え:」に、その説明への学生の受け答えを1文（要点を確かめる返事）、「補足:」に、分かりにくい用語の説明を1〜2行、「聞き返し:」に、続けて聞くと良い問いを1つ書く（この時は「つなぎ:」の行は書かない）。';
 const ROLE = (course) => isKondan(course) ? ROLE_KONDAN(course) : ROLE_LECTURE(course);
 // Claudeのモデルと思考オフの指定はモデルごとに違う（Haiku=disabled・Sonnet=between_tools。Opus/Fableはadaptiveしか無く3.5秒以上かかるので載せない）
 function geminiModel(){ return /^gemini/.test(cfg.asrModel) ? cfg.asrModel : 'gemini-3.5-flash'; }
 function claudeModel(){ return cfg.llm === 'sonnet' ? 'claude-sonnet-5-5' : 'claude-haiku-5-5'; }
 function claudeThinking(){ return cfg.llm === 'sonnet' ? { type:'between_tools' } : { type:'disabled' }; }
-async function askAnswer(qid, q, ctx, force, alt){
+async function askAnswer(qid, q, ctx, force, alt, kctx){    // kctx＝懇談の時に送る、ここまでの相手の方の発言の全部（つなぎの行のため。無ければ ctx＝直前の24文）
   const kd = isKondan();
-  const head = (kd ? '【直前の相手の方の発言の文字起こし（古い→新しい）】\n' : '【直前の講義の文字起こし（古い→新しい）】\n') + (ctx || '（なし）') + '\n\n';
+  const head = (kd ? '【直前の相手の方の発言の文字起こし（古い→新しい）】\n' : '【直前の講義の文字起こし（古い→新しい）】\n') + ((kd && kctx) || ctx || '（なし）') + '\n\n';
   const user = head + (force && kd ? FORCE_KONDAN(q) : force
     ? '【学生がタップして指名した発言（必ず答える）】\n' + q + '\n\n学生がこの発言を自分で選んで回答を求めている。質問かどうかの判定はしない。1行目は必ず「判定: 質問（指名）」と書き、2行目から答え・補足・根拠を必ず書く。指名された文は、ほとんどの場合、先生が学生に投げた問い（例:「どうしたらいいですか？」「なに？」）。答えるのは「学生が今何をすべきか」や授業の進め方ではなく、その問いの中身、つまり先生が学生に言わせたい答え。直前の文字起こしと検知した質問の流れから、先生が示した状況・制約・ダメ出し（例: ○○は通らない）を前提に、問いを1文で具体化してから答える。問いの推定は補足の冒頭に「問いの推定: …」と1行で示す。誤変換が多くても、文脈から最も筋の通る解釈を1つ選んで答え、「分からない」「資料を参照」では終わらない。'
     : '【検知した発言（これについて判定と回答案）】\n' + q)
@@ -1156,12 +1159,12 @@ async function askAnswer(qid, q, ctx, force, alt){
   try {
     if (cfg.llm === 'gemini') {
       let sys = ROLE(cfg.course); if (cfg.notes) sys += (kd ? '\n\n【本人の資料】\n' : '\n\n【配付資料（レジュメ）】\n') + cfg.notes;
-      const body = { systemInstruction:{ parts:[{ text: sys }] }, contents:[{ role:'user', parts:[{ text: user }] }], generationConfig:{ temperature:0.2, maxOutputTokens:400, thinkingConfig:{ thinkingBudget:0 } } };
+      const body = { systemInstruction:{ parts:[{ text: sys }] }, contents:[{ role:'user', parts:[{ text: user }] }], generationConfig:{ temperature:0.2, maxOutputTokens: kd ? 500 : 400, thinkingConfig:{ thinkingBudget:0 } } };
       const j = await geminiJson(geminiModel(), body); const c = (j.candidates || [])[0]; text = c ? ((c.content || {}).parts || []).map(p => p.text || '').join('').trim() : '';
     } else {
       if (!cfg.akey) throw new Error('Anthropicのキーが無い（設定）');
       const system = [{ type:'text', text: ROLE(cfg.course) }]; if (cfg.notes) system.push({ type:'text', text:(kd ? '【本人の資料】\n' : '【配付資料（レジュメ）】\n') + cfg.notes, cache_control:{ type:'ephemeral' } });
-      let body = { model: claudeModel(), max_tokens:400, system, messages:[{ role:'user', content: user }], thinking: claudeThinking() };
+      let body = { model: claudeModel(), max_tokens: kd ? 500 : 400, system, messages:[{ role:'user', content: user }], thinking: claudeThinking() };
       for (let attempt = 0; attempt < 3; attempt++) {
         const r = await fetch(ANTHROPIC_URL, { method:'POST', headers:{ 'content-type':'application/json', 'x-api-key': cfg.akey, 'anthropic-version':'2023-06-01', 'anthropic-dangerous-direct-browser-access':'true' }, body: JSON.stringify(body) });
         if (!r.ok) { const et = await r.text(); if (r.status === 400 && body.thinking) { delete body.thinking; body.max_tokens = 1500; continue; } throw new Error('Claude HTTP ' + r.status + ' ' + et.slice(0, 160)); }
@@ -1175,7 +1178,7 @@ async function askAnswer(qid, q, ctx, force, alt){
   const box = $('ans' + qid); if (!box) return; box.innerHTML = '<p class="q"></p>'; box.querySelector('.q').textContent = 'Q: ' + (box.dataset.mark || '') + q + '　（' + sec + '秒）';
   A.lines.push({ kind:'answer', q, answer: err ? '[失敗: ' + err + ']' : text, sec }); scheduleLogSave();
   if (err) { const p = document.createElement('p'); p.className = 'err'; p.textContent = '回答生成に失敗: ' + err; box.appendChild(p); }
-  else for (const ln of text.split('\n')) { if (!ln.trim()) continue; const p = document.createElement('p'); if (ln.startsWith('判定')) p.className = 'judge'; else if (ln.startsWith('答え') || ln.startsWith('別解')) p.className = 'a'; p.textContent = ln; box.appendChild(p); }
+  else for (const ln of text.split('\n')) { if (!ln.trim()) continue; const p = document.createElement('p'); if (ln.startsWith('判定')) p.className = 'judge'; else if (ln.startsWith('答え') || ln.startsWith('別解')) p.className = 'a'; else if (ln.startsWith('つなぎ')) p.className = 'tie'; p.textContent = ln; box.appendChild(p); }
   alogFilled(box);
   if (!err) followSuggest(box, q, ctx, text);
 }
@@ -1347,6 +1350,11 @@ function wantAskList(){    // 回答候補の「聞き返し」には、まだ�
   if (!wantOn() || !WN.items.some(i => i.done)) return '';
   const open = WN.items.filter(i => !i.done).map(i => '- ' + i.t);
   return '\n\n【資料の「聞きたい事」のうち、今日まだ済んでいない物】\n' + (open.length ? open.join('\n') : '（なし）') + '\n（「聞き返し」は、この中から、話の流れに合う物を1つ選んで、その文のまま書く。ここに無い問いは今日もう済んでいるので書かない。合う物が無ければ「聞き返し」の行は省く）';
+}
+function ctxAll(tx){    // 懇談の時に答えの AI へ送る、ここまでの相手の方の発言の全部（確定の文・この3時間・多くて600文）。tx があれば、その文より前だけ
+  const segs = wantSegs(); let n = segs.length;
+  if (tx) for (let i = segs.length - 1; i >= 0; i--) if (segs[i].text === tx) { n = i; break; }
+  return segs.slice(0, n).slice(-600).map(l => '[' + hhmmss(l.t) + '] ' + l.text).join('\n');
 }
 function wantSegs(){    // この3時間の、相手の方の発言（確定の文だけ）
   const since = Date.now() - 3 * 3600 * 1000;
