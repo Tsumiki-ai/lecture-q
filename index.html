@@ -195,7 +195,7 @@ body.quiet .qitem.weak{color:var(--muted)}
   <form method="dialog" id="settingsForm">
     <h3>設定</h3>
     <div class="row">
-      <label>科目名（懇談・時間割から選ぶ）<select id="coursePick"></select></label>
+      <label>科目名（懇談・面接・時間割から選ぶ）<select id="coursePick"></select></label>
       <label>科目名（自由入力。選ぶとここに入る）<input type="text" id="course" placeholder="内部統制論"></label>
     </div>
     <div class="row">
@@ -260,8 +260,8 @@ function saveCfg(){ try { localStorage.setItem(LS_KEY, JSON.stringify(cfg)); } c
 
 /* ---------------- 科目ごとの資料・懇談 ----------------
    資料（レジュメ）は科目名ごとに覚える（cfg.notesBy）。cfg.notes はいま選んでいる科目の資料。
-   科目名に「懇談」が入る時は、回答候補の役割を懇談用に替える（聞き取りと質問の判定は授業と同じ）。 */
-function isKondan(c){ return /懇談/.test(c == null ? (cfg.course || '') : c); }
+   科目名に「懇談」か「面接」が入る時は、回答候補の役割を懇談用に替える（聞き取りと質問の判定は授業と同じ）。 */
+function isKondan(c){ return /懇談|面接/.test(c == null ? (cfg.course || '') : c); }
 function notesKey(c){ return (c || '').trim(); }
 function notesMigrate(){ if (!cfg.notesBy || typeof cfg.notesBy !== 'object') cfg.notesBy = {}; const k = notesKey(cfg.course); if (cfg.notes && !cfg.notesBy[k]) cfg.notesBy[k] = { text: cfg.notes, name: cfg.notesName || '' }; }
 function notesPut(c, text, name){ const k = notesKey(c); if (text) cfg.notesBy[k] = { text: text, name: name || '' }; else delete cfg.notesBy[k]; }
@@ -310,7 +310,7 @@ function fillCoursePick(){
   for (const k of Object.keys(cfg.notesBy || {})) if (k && names.indexOf(k) < 0) names.push(k);    // 資料を覚えている科目（ほかの懇談など）も選べる
   sel.innerHTML = '';
   for (const n of names) { const o = document.createElement('option'); o.value = n; o.textContent = n; sel.appendChild(o); }
-  const other = document.createElement('option'); other.value = ''; other.textContent = 'その他（自由入力。名前に「懇談」を入れると懇談用になる）'; sel.appendChild(other);
+  const other = document.createElement('option'); other.value = ''; other.textContent = 'その他（自由入力。名前に「懇談」か「面接」を入れると懇談用になる）'; sel.appendChild(other);
 }
 function buildCoursePick(){
   const sel = $('coursePick'); if (!sel) return;
