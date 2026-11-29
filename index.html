@@ -301,10 +301,10 @@ function courseBuiltin(){    // 元から並んでいる科目（懇談用の既
   const preset = ['EY懇談'];    // 懇談用の科目。最初から並べる（資料はこのブラウザの中にだけ置く。ページには入れない）
   return preset.concat(Array.from(new Set(TIMETABLE.map(t => t.name))).filter(n => preset.indexOf(n) < 0));
 }
-function courseNames(){    // 設定の一覧に出す科目名
+function courseNames(){    // 設定の一覧に出す科目名。懇談・面接の科目を先に、授業の科目を後に並べる（それぞれの中は、元から並んでいる科目 → 資料を覚えている科目の順）
   const names = courseBuiltin();
   for (const k of Object.keys(cfg.notesBy || {})) if (k && names.indexOf(k) < 0) names.push(k);    // 資料を覚えている科目（ほかの懇談など）も選べる
-  return names;
+  return names.filter(n => isKondan(n)).concat(names.filter(n => !isKondan(n)));
 }
 function courseDrop(name){    // 科目の資料を消して保存する（?notesDrop の入口から）。資料だけで一覧に出ていた科目は、一覧からも消える。戻り値は、今使っている科目名
   delete cfg.notesBy[name];
