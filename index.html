@@ -379,6 +379,22 @@ function buildVocab(text, limit){
   return out.join('、');
 }
 
+/* ---------------- 聞き取りの用語（懇談・面接の時だけ） ----------------
+   資料の中の「【聞き取りの用語】語、語、…」の1行に書いた語だけを、文字起こしに渡す（確定の文の指示文と、話している途中の文の両方）。
+   聞き取りにくい固有の語（略語など）を数語だけ書く。ふつうの語を入れると、聞こえていない所にその語が紛れ込みやすくなる。
+   行が無い時と授業の時は、何も渡さない（設定の「文字起こしに用語を渡す」は今までどおり）。声の判定と質問の判定には関わらない。 */
+const KT = { src: null, course: null, terms: [] };
+function asrTerms(notes){
+  const m = /^[ \t　]*【聞き取りの用語】[ \t　]*(.+)$/m.exec(String(notes || '')); if (!m) return [];
+  const out = [];
+  for (let t of m[1].split(/[、,，]/)) { t = t.replace(/[\s　]+/g, ' ').trim(); if (t && t.length <= 24 && !out.includes(t)) out.push(t); if (out.length >= 12) break; }
+  return out;
+}
+function kdTerms(){    // 今の科目と資料で渡す語（資料か科目が替わった時だけ読み直す）
+  if (KT.src !== cfg.notes || KT.course !== cfg.course) { KT.src = cfg.notes; KT.course = cfg.course; KT.terms = isKondan() ? asrTerms(cfg.notes) : []; }
+  return KT.terms;
+}
+
 /* ---------------- 質問検知 ---------------- */
 const INTERROG = /(何|なに|なん|なぜ|どうして|どう|どの|どれ|どこ|誰|だれ|いつ|いくつ|いくら|どんな|どのよう|どちら|どっち|いかが)/;
 const STRONG = [/分か(る|り)(人|方|ます)/, /わか(る|り)(人|方|ます)/, /知って(る|いる)(人|方)/, /知っていますか/, /答えられ(る|ます)/, /言える(人|方)/, /(誰|だれ|どなた)か(?!ら)/, /(人|方|の|は|が)いますか/, /手を挙げ/, /挙手/, /どう思(う|い)/, /どうです/, /いかが/, /どうでしょう/, /と思います?か/, /考えてみ/, /聞いてみ/, /何でしょう/, /なんでしょう/, /何だと思/, /なんだと思/, /どれでしょう/, /なぜでしょう/, /どうしてでしょう/, /説明(できる|できます|して(みて|もら))/, /何が違/, /違いは/, /ありますか/, /ないですか/, /ませんか/];
@@ -489,10 +505,11 @@ async function start(){
   const linkMsg = await linkP;    // 読み直しの結果（資料が入れ替わっていれば、下の用語と見出しにも反映される）
   if (linkMsg) sysNote(linkMsg.replace(/^[ ／]+/, ''));    // 状態の欄はすぐ次の知らせで上書きされるので、文字起こしの欄にも残す
   A.vocab = buildVocab(cfg.notes);
+  { const kt = kdTerms(); if (kt.length) sysNote('聞き取りの用語: ' + kt.join('、') + '（資料の1行から・' + kt.length + '語）'); }
   A.running = true;
   recStart();
   if (isRt()) rtConnect();
-  LV.off = false; LV.fails = 0; liveConnect();
+  LV.off = false; LV.fails = 0; LV.noVocab = false; liveConnect();
   $('btnStart').textContent = '停止'; $('btnStart').className = 'stop';
   $('ansHead').textContent = '回答候補' + (cfg.llm === 'off' ? '（オフ）' : '（' + (cfg.llm === 'gemini' ? geminiModel() : claudeModel()) + (cfg.notes ? '・レジュメ有' : '') + '）');
   setStatus((isKondan() ? '懇談・' : '') + '聞き取り中（' + asrLabel() + (A.srcKind === 'pc' ? '・PCの音 ' : '・マイク ') + Math.round(A.ctx.sampleRate / 1000) + 'kHz' + (A.srcKind !== 'pc' && cfg.rawMic !== 'auto' ? '・処理オフ' : '') + '）' + (isKondan() && !cfg.notes ? ' ⚠ 懇談の資料が入っていない（設定で読み込む）' : '') + linkMsg);
@@ -648,7 +665,9 @@ const SILENCE_MARKS = ['無音', '雑音', '聞き取れ', '音声なし', '発�
 function asrPrompt(sec){
   const c = cfg.course || '大学院の授業';
   let p = (isKondan() ? 'これは、学生と監査法人の方のオンラインの懇談（' + c + '）の録音の一部（約' : 'これは' + c + 'の講義の録音の一部（約') + Math.round(sec) + '秒）です。話された日本語を逐語的に文字起こししてください。\n- 要約・言い換え・補足はしない。言い淀みや相づちは省いてよいが、言葉は変えない。\n- 文ごとに改行する。疑問文の文末には「？」を付ける。\n- 無音・雑音・咳・物音だけで言葉が無いときは「[無音]」とだけ書く。聞き取れない部分は飛ばし、推測で埋めない。\n- 出力は文字起こしのテキストのみ。前置き・説明・記号は書かない。';
-  if (A.vocab && cfg.asrVocab === 'yes') p += '\n用語（この授業でよく出る語。聞こえた語の表記を揃えるためだけに使う。聞こえていない語をこの一覧から補ってはいけない）: ' + A.vocab;
+  const kt = kdTerms();    // 資料に「聞き取りの用語」の行があれば、その語だけを渡す（懇談・面接の時）
+  if (kt.length) p += '\n用語（この授業でよく出る語。聞こえた語の表記を揃えるためだけに使う。聞こえていない語をこの一覧から補ってはいけない）: ' + kt.join('、');
+  else if (A.vocab && cfg.asrVocab === 'yes') p += '\n用語（この授業でよく出る語。聞こえた語の表記を揃えるためだけに使う。聞こえていない語をこの一覧から補ってはいけない）: ' + A.vocab;
   return p;
 }
 async function geminiJson(model, body){
@@ -735,7 +754,7 @@ function rtEvent(m){
    （続けて送ると、次の発話の途中の文が終わり際まで返らない）。つながる前の音も列に残して、つながったら流す。
    1回の接続は10分までなので、8分を過ぎたら発話の合間につなぎ直す。 */
 const LIVE_URL = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
-const LV = { ws:null, gen:0, ready:false, t0:0, fails:0, off:false, active:false, skip:false, hold:false, holdT:0, q:[], seq:0, sent:0, shown:0, dropped:0 };
+const LV = { ws:null, gen:0, ready:false, t0:0, fails:0, off:false, active:false, skip:false, hold:false, holdT:0, q:[], seq:0, sent:0, shown:0, dropped:0, noVocab:false };
 function liveOn(){ return cfg.live !== 'no' && !isRt() && /^gemini/.test(cfg.asrModel) && !LV.off && !!cfg.gkey; }
 function liveRaw(o){ try { LV.ws.send(JSON.stringify(o)); } catch (e) {} }
 function livePcm(blk){ const pcm = new Int16Array(blk.length); for (let i = 0; i < blk.length; i++) { const v = Math.max(-1, Math.min(1, blk[i])); pcm[i] = v < 0 ? v * 32768 : v * 32767; } return b64(pcm.buffer); }
@@ -758,7 +777,8 @@ function liveConnect(){
   const gen = ++LV.gen; LV.ready = false; let okSetup = false, ws;
   try { ws = new WebSocket(LIVE_URL + '?key=' + encodeURIComponent(cfg.gkey)); } catch (e) { return; }
   ws.binaryType = 'arraybuffer'; LV.ws = ws;
-  ws.onopen = () => { if (gen !== LV.gen) return; liveRaw({ setup:{ model:'models/gemini-3.5-transcribe-live', generationConfig:{ responseModalities:['TEXT'] }, inputAudioTranscription:{ languageCodes:['ja-JP'] }, realtimeInputConfig:{ automaticActivityDetection:{ disabled:true } } } }); };
+  const kt = LV.noVocab ? [] : kdTerms(); const iat = { languageCodes:['ja-JP'] }; if (kt.length) iat.customVocabulary = kt;    // 聞き取りの用語（資料の1行）を、途中の文にも渡す
+  ws.onopen = () => { if (gen !== LV.gen) return; liveRaw({ setup:{ model:'models/gemini-3.5-transcribe-live', generationConfig:{ responseModalities:['TEXT'] }, inputAudioTranscription: iat, realtimeInputConfig:{ automaticActivityDetection:{ disabled:true } } } }); };
   ws.onmessage = (ev) => {
     if (gen !== LV.gen) return; let m; try { m = JSON.parse(typeof ev.data === 'string' ? ev.data : new TextDecoder().decode(ev.data)); } catch (e) { return; }
     if (m.setupComplete) { okSetup = true; LV.ready = true; LV.hold = false; LV.t0 = Date.now(); LV.fails = 0; liveFlush(); return; }
@@ -769,6 +789,7 @@ function liveConnect(){
   };
   ws.onclose = (ev) => {
     if (gen !== LV.gen) return; LV.ready = false; LV.ws = null; clearTimeout(LV.holdT); LV.hold = false; if (!A.running) return;
+    if (!okSetup && kt.length && !LV.noVocab) { LV.noVocab = true; setTimeout(() => { if (A.running && gen === LV.gen) liveConnect(); }, 300); return; }    // 用語つきでつながらない時は、用語なしでつなぎ直す（薄い行を止めない）
     if (!okSetup && ++LV.fails >= 3) { LV.off = true; LV.q = []; rtPartial(''); setStatus('話している途中の文は出せない（リアルタイムにつながらない ' + ev.code + '）。確定の文字起こしはそのまま動く'); return; }
     setTimeout(() => { if (A.running && gen === LV.gen) liveConnect(); }, okSetup ? 300 : 2000 * LV.fails);
   };
