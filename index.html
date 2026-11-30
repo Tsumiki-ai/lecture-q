@@ -1045,7 +1045,7 @@ window.addEventListener('resize', () => { if (KB.open) kbdSize(); });
 $('qlog').addEventListener('click', (e) => { const p = e.target.closest('.qitem'); if (p && p.dataset.text) forceAsk(p.dataset.text, p.dataset.ts || hhmmss(new Date())); });
 $('alog').addEventListener('click', (e) => {
   const fu = e.target.closest('.fu'); if (fu) { followAsk(fu); return; }    // 「次に来そうな問い」を押した時（箱そのものを押した扱いにはしない）
-  const b = e.target.closest('.ans'); if (!b || !b.dataset.text || b.querySelector('.thinking')) return;
+  const b = e.target.closest('.ans'); if (!b || !b.dataset.text || b.querySelector('.thinking') || b.dataset.busy === '1') return;
   const judged = Array.from(b.querySelectorAll('.judge')).some(p => /質問ではない/.test(p.textContent)); const failed = !!b.querySelector('.err');
   if (judged || failed) { forceAsk(b.dataset.text, b.dataset.ts || hhmmss(new Date())); return; }
   const prev = Array.from(b.querySelectorAll('.a')).map(p => p.textContent).join('\n');
@@ -1080,7 +1080,7 @@ function restoreLog(){
       const d = new Date(l.t || j.at); A.lines.push({ kind:'manual', t: d, text: l.text }); A.nq++;
       const q = document.createElement('p'); q.className = 'qitem'; q.dataset.text = l.text; q.dataset.ts = hhmmss(d); q.innerHTML = '<span class="ts">' + hhmmss(d) + '</span><span></span>'; q.querySelector('span:last-child').textContent = '👆 ' + l.text; $('qlog').appendChild(q); lastQ = l.text;
     } else if (l.kind === 'answer') {
-      A.lines.push({ kind:'answer', q: l.q, answer: l.answer, sec: l.sec });
+      A.lines.push(Object.assign({ kind:'answer', q: l.q, answer: l.answer, sec: l.sec }, l.first ? { first: l.first } : {}));
       const box = document.createElement('div'); box.className = 'ans'; box.dataset.text = l.q || lastQ; box.innerHTML = '<p class="q"></p>'; box.querySelector('.q').textContent = 'Q: ' + (l.q || lastQ) + '　（' + l.sec + '秒）';
       for (const ln of String(l.answer || '').split('\n')) { if (!ln.trim()) continue; const p = document.createElement('p'); if (ln.startsWith('判定')) p.className = 'judge'; else if (ln.startsWith('答え') || ln.startsWith('別解')) p.className = 'a'; else if (ln.startsWith('つなぎ')) p.className = 'tie'; else if (ln.startsWith('[失敗')) p.className = 'err'; p.textContent = ln; box.appendChild(p); }
       $('alog').appendChild(box);
@@ -1148,6 +1148,60 @@ const ROLE = (course) => isKondan(course) ? ROLE_KONDAN(course) : ROLE_LECTURE(c
 function geminiModel(){ return /^gemini/.test(cfg.asrModel) ? cfg.asrModel : 'gemini-3.5-flash'; }
 function claudeModel(){ return cfg.llm === 'sonnet' ? 'claude-sonnet-5-5' : 'claude-haiku-5-5'; }
 function claudeThinking(){ return cfg.llm === 'sonnet' ? { type:'between_tools' } : { type:'disabled' }; }
+/* ---------------- 答えを、出来た所から順に箱へ出す（懇談・面接の時だけ） ----------------
+   Claude の答えをストリーミングで受け取り、届いた字を箱の中へ足していく。箱は書き直さない（今ある行の字を伸ばすだけ）。
+   1行目（判定）がそろうまでは何も出さず、「質問ではない」の時は順に出さない（出てすぐ消える箱を作らない）。
+   出し始める時に箱の高さを先に取っておき、下に行が増えても、読んでいる行が動かないようにする。
+   終わったら、今までと同じ書き方で箱を仕上げる（見た目は変わらない）。途中で切れた時は、今までの形（まとめて受け取る）でやり直す。 */
+function ansClass(ln){ return ln.startsWith('判定') ? 'judge' : (ln.startsWith('答え') || ln.startsWith('別解')) ? 'a' : ln.startsWith('つなぎ') ? 'tie' : ''; }
+async function claudeStream(r, onText){    // SSE を読む。届いた字をつないで onText に渡し、終わったら、まとめて受け取った時と同じ形で返す
+  const rd = r.body.getReader(); const dec = new TextDecoder(); let buf = '', text = '', stop = '';
+  for (;;) {
+    const { done, value } = await rd.read();
+    buf += done ? dec.decode() : dec.decode(value, { stream: true });
+    for (;;) {
+      const m = /\r?\n\r?\n/.exec(buf); if (!m) break;
+      const ev = buf.slice(0, m.index); buf = buf.slice(m.index + m[0].length);
+      for (const ln of ev.split(/\r?\n/)) {
+        if (!ln.startsWith('data:')) continue;
+        let d; try { d = JSON.parse(ln.slice(5)); } catch (e) { continue; }
+        if (d.type === 'content_block_delta' && d.delta && d.delta.type === 'text_delta') { text += d.delta.text || ''; try { onText(text); } catch (e) {} }
+        else if (d.type === 'message_delta' && d.delta && d.delta.stop_reason) stop = d.delta.stop_reason;
+        else if (d.type === 'error') throw new Error('Claude stream ' + String((d.error && (d.error.type + ' ' + d.error.message)) || '').slice(0, 160));
+      }
+    }
+    if (done) break;
+  }
+  if (!stop) throw new Error('Claude stream が途中で切れた');
+  return { content: [{ type:'text', text }], stop_reason: stop };
+}
+function liveAns(qid, text, st, t0){    // st＝{ on: まだ決めていない(null)・順に出す(true)・出さない(false), ps: 出した行, nd: そろった行の数, at: 前に書いた時刻, first: 答えの行が出始めた秒 }
+  if (st.on === false) return;
+  const box = $('ans' + qid); if (!box) return;
+  const parts = text.split('\n'); const tail = parts.pop(); const done = parts.filter(l => l.trim());
+  if (st.on === null) {
+    if (!done.length) return;    // 1行目（判定）がそろうまでは何も出さない
+    st.on = done[0].startsWith('判定') && !/ではない/.test(done[0]);
+    if (!st.on) return;    // 「質問ではない」と、形が違う答えは、今までどおり終わってから出す
+    const th = box.querySelector('.thinking'); if (th) th.remove();
+    box.dataset.busy = '1'; box.style.minHeight = Math.max(box.offsetHeight, Math.min(300, $('alog').clientHeight - 12)) + 'px';    // 高さを先に取る
+    if (box.dataset.mine === '1') { const el = $('alog'); if (box.offsetTop >= el.scrollTop - 8 && box.offsetTop < el.scrollTop + el.clientHeight) alogShow(box); }    // 自分で頼んだ箱は、取った高さの分まで見える所へ動かす（別の所を読んでいる時は動かさない）
+  }
+  const now = Date.now(); if (done.length === st.nd && now - st.at < 60) return;    // 書きかけの行を伸ばすのは、0.06秒に1回まで
+  st.nd = done.length; st.at = now;
+  const all = (tail.trim() && (/[:：]/.test(tail) || tail.length >= 6)) ? done.concat([tail]) : done;    // 書きかけの行は、見出し（答え・つなぎ など）が決まってから出す（途中で形が変わらないように）
+  for (let i = 0; i < all.length; i++) {
+    let p = st.ps[i];
+    if (!p) { p = document.createElement('p'); const c = ansClass(all[i]); if (c) p.className = c; box.appendChild(p); st.ps[i] = p; if (c === 'a' && !st.first) st.first = ((now - t0) / 1000).toFixed(1); }
+    if (p.textContent !== all[i]) p.textContent = all[i];
+  }
+}
+function liveUndo(qid, st){    // 順に出していた分を消して、「考え中…」に戻す（やり直しの前）
+  const box = $('ans' + qid); if (!box) return;
+  for (const p of st.ps) if (p && p.parentNode === box) p.remove();
+  st.ps = []; box.style.minHeight = ''; delete box.dataset.busy;
+  if (!box.querySelector('.thinking')) { const th = document.createElement('p'); th.className = 'thinking'; th.textContent = '考え中…'; box.appendChild(th); }
+}
 async function askAnswer(qid, q, ctx, force, alt, kctx){    // kctx＝懇談の時に送る、ここまでの相手の方の発言の全部（つなぎの行のため。無ければ ctx＝直前の24文）
   const kd = isKondan();
   const head = (kd ? '【直前の相手の方の発言の文字起こし（古い→新しい）】\n' : '【直前の講義の文字起こし（古い→新しい）】\n') + ((kd && kctx) || ctx || '（なし）') + '\n\n';
@@ -1155,7 +1209,7 @@ async function askAnswer(qid, q, ctx, force, alt, kctx){    // kctx＝懇談の�
     ? '【学生がタップして指名した発言（必ず答える）】\n' + q + '\n\n学生がこの発言を自分で選んで回答を求めている。質問かどうかの判定はしない。1行目は必ず「判定: 質問（指名）」と書き、2行目から答え・補足・根拠を必ず書く。指名された文は、ほとんどの場合、先生が学生に投げた問い（例:「どうしたらいいですか？」「なに？」）。答えるのは「学生が今何をすべきか」や授業の進め方ではなく、その問いの中身、つまり先生が学生に言わせたい答え。直前の文字起こしと検知した質問の流れから、先生が示した状況・制約・ダメ出し（例: ○○は通らない）を前提に、問いを1文で具体化してから答える。問いの推定は補足の冒頭に「問いの推定: …」と1行で示す。誤変換が多くても、文脈から最も筋の通る解釈を1つ選んで答え、「分からない」「資料を参照」では終わらない。'
     : '【検知した発言（これについて判定と回答案）】\n' + q)
     + (alt ? (kd ? '\n\n【前回の答えの案（学生は別の言い方か別の中身を求めている）】\n' + alt + '\n前回と同じ趣旨の答えは出さない。資料の範囲で、別の言い方か別の候補を「答え」に書く。' : '\n\n【前回の答え（先生の求める答えではなかった）】\n' + alt + '\n前回と同じ趣旨の答えは出さない。それ以外の候補を「答え」と「別解」に1つずつ書く。') : '') + (kd ? wantAskList() : '');
-  const t0 = Date.now(); let text = '', err = '';
+  const t0 = Date.now(); let text = '', err = '', first = '';
   try {
     if (cfg.llm === 'gemini') {
       let sys = ROLE(cfg.course); if (cfg.notes) sys += (kd ? '\n\n【本人の資料】\n' : '\n\n【配付資料（レジュメ）】\n') + cfg.notes;
@@ -1165,18 +1219,25 @@ async function askAnswer(qid, q, ctx, force, alt, kctx){    // kctx＝懇談の�
       if (!cfg.akey) throw new Error('Anthropicのキーが無い（設定）');
       const system = [{ type:'text', text: ROLE(cfg.course) }]; if (cfg.notes) system.push({ type:'text', text:(kd ? '【本人の資料】\n' : '【配付資料（レジュメ）】\n') + cfg.notes, cache_control:{ type:'ephemeral' } });
       let body = { model: claudeModel(), max_tokens: kd ? 500 : 400, system, messages:[{ role:'user', content: user }], thinking: claudeThinking() };
+      if (kd) body.stream = true;    // 懇談・面接の時は、答えを出来た所から順に箱へ出す（授業の時は今までどおり、まとめて受け取る）
       for (let attempt = 0; attempt < 3; attempt++) {
         const r = await fetch(ANTHROPIC_URL, { method:'POST', headers:{ 'content-type':'application/json', 'x-api-key': cfg.akey, 'anthropic-version':'2023-06-01', 'anthropic-dangerous-direct-browser-access':'true' }, body: JSON.stringify(body) });
         if (!r.ok) { const et = await r.text(); if (r.status === 400 && body.thinking) { delete body.thinking; body.max_tokens = 1500; continue; } throw new Error('Claude HTTP ' + r.status + ' ' + et.slice(0, 160)); }
-        const j = await r.json(); text = (j.content || []).filter(b => b.type === 'text').map(b => b.text).join('').trim();
+        let j;
+        if (body.stream && r.body && r.body.getReader && /event-stream/i.test(r.headers.get('content-type') || '')) {
+          const st = { on: null, ps: [], nd: -1, at: 0, first: '' };
+          try { j = await claudeStream(r, (t) => liveAns(qid, t, st, t0)); first = st.first; }
+          catch (e) { liveUndo(qid, st); delete body.stream; if (attempt < 2) continue; throw e; }    // 途中で切れた時は、順に出すのをやめて、今までの形でもう一度頼む
+        } else j = await r.json();
+        text = (j.content || []).filter(b => b.type === 'text').map(b => b.text).join('').trim();
         if (!text && j.stop_reason === 'max_tokens' && body.max_tokens < 1500) { body.max_tokens = 1500; continue; }
         break;
       }
     }
   } catch (e) { err = e.message; }
   const sec = ((Date.now() - t0) / 1000).toFixed(1);
-  const box = $('ans' + qid); if (!box) return; box.innerHTML = '<p class="q"></p>'; box.querySelector('.q').textContent = 'Q: ' + (box.dataset.mark || '') + q + '　（' + sec + '秒）';
-  A.lines.push({ kind:'answer', q, answer: err ? '[失敗: ' + err + ']' : text, sec }); scheduleLogSave();
+  const box = $('ans' + qid); if (!box) return; box.innerHTML = '<p class="q"></p>'; box.style.minHeight = ''; delete box.dataset.busy; box.querySelector('.q').textContent = 'Q: ' + (box.dataset.mark || '') + q + '　（' + sec + '秒）';
+  A.lines.push(Object.assign({ kind:'answer', q, answer: err ? '[失敗: ' + err + ']' : text, sec }, first ? { first } : {})); scheduleLogSave();
   if (err) { const p = document.createElement('p'); p.className = 'err'; p.textContent = '回答生成に失敗: ' + err; box.appendChild(p); }
   else for (const ln of text.split('\n')) { if (!ln.trim()) continue; const p = document.createElement('p'); if (ln.startsWith('判定')) p.className = 'judge'; else if (ln.startsWith('答え') || ln.startsWith('別解')) p.className = 'a'; else if (ln.startsWith('つなぎ')) p.className = 'tie'; p.textContent = ln; box.appendChild(p); }
   alogFilled(box);
@@ -1404,7 +1465,7 @@ async function wantRun(segs){
 
 /* ---------------- ログ ---------------- */
 function hhmmss(d){ return d.toTimeString().slice(0, 8); }
-function logText(){ return A.lines.map(l => l.kind === 'answer' ? ('    [回答候補 ' + l.sec + '秒]\n' + l.answer.split('\n').map(s => '    ' + s).join('\n')) : l.kind === 'manual' ? ('    [手動で質問] ' + l.text) : ('[' + hhmmss(l.t) + '] ' + ({2:'[質問] ',1:'[質問?] ',0:''})[l.level] + l.text)).join('\n'); }
+function logText(){ return A.lines.map(l => l.kind === 'answer' ? ('    [回答候補 ' + l.sec + '秒' + (l.first ? '・出始め ' + l.first + '秒' : '') + ']\n' + l.answer.split('\n').map(s => '    ' + s).join('\n')) : l.kind === 'manual' ? ('    [手動で質問] ' + l.text) : ('[' + hhmmss(l.t) + '] ' + ({2:'[質問] ',1:'[質問?] ',0:''})[l.level] + l.text)).join('\n'); }
 $('btnSave').addEventListener('click', () => { const blob = new Blob([logText()], { type:'text/plain' }); const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = fileStem(cfg.course, (A.lines.find(l => l.t instanceof Date) || {}).t || new Date()) + '.txt'; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000); });
 $('btnCopy').addEventListener('click', async () => { try { await navigator.clipboard.writeText(logText()); setStatus('ログをコピーした'); } catch (e) { setStatus('コピーできなかった。ログ保存を使う'); } });
 $('btnClear').addEventListener('click', () => { if (!confirm('画面のログ、自動保存したログ、残している録音を全部消す？')) return; $('transcript').innerHTML = ''; $('qlog').innerHTML = ''; $('alog').innerHTML = ''; AV.unseen = 0; alogBadge(); trReset(); A.lines = []; A.recent = []; A.nq = 0; $('count').textContent = '質問 0 件'; try { wantReset(); } catch (e) {} try { localStorage.removeItem(LOG_KEY); } catch (e) {} recClear().then(() => { $('btnRec').hidden = true; }).catch(() => {}); });
