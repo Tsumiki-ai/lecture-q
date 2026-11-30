@@ -1106,6 +1106,8 @@ function restoreLog(){
       const box = document.createElement('div'); box.className = 'ans'; box.dataset.text = l.q || lastQ; box.innerHTML = '<p class="q"></p>'; box.querySelector('.q').textContent = 'Q: ' + (l.q || lastQ) + '　（' + l.sec + '秒）';
       for (const ln of String(l.answer || '').split('\n')) { if (!ln.trim()) continue; const p = document.createElement('p'); if (ln.startsWith('判定')) p.className = 'judge'; else if (ln.startsWith('答え') || ln.startsWith('別解')) p.className = 'a'; else if (ln.startsWith('つなぎ')) p.className = 'tie'; else if (ln.startsWith('[失敗')) p.className = 'err'; p.textContent = ln; box.appendChild(p); }
       $('alog').appendChild(box);
+    } else if (l.kind === 'want') {
+      A.lines.push({ kind:'want', t: new Date(l.t || j.at), tag: String(l.tag || ''), text: String(l.text || '') });    // 聞きたい事の枠の記録。画面には出さず、ログの文にだけ入れる
     }
   }
   $('count').textContent = '質問 ' + A.nq + ' 件'; tr.scrollTop = tr.scrollHeight; $('qlog').scrollTop = $('qlog').scrollHeight; $('alog').scrollTop = $('alog').scrollHeight;
@@ -1389,6 +1391,9 @@ function wantPool(pool, drop, add, cap){    // ためてある問いから、答
 /* WANT-PURE-END */
 const ROLE_WANT = (course) => 'あなたは、就職活動中の学生（公認会計士試験の合格者）の補助者です。学生は今、監査法人の方とのオンラインの懇談「' + course + '」に出ています。相手の方の発言のリアルタイム文字起こし（誤変換あり）が渡されます。学生本人の声は入っていません。\n【本人の資料】に、学生の経歴、提出したES、用意してある答え、これまでに相手の法人から聞いた話、出さないと決めた話が入っています。\nこの呼び出しは、学生が相手の方に聞く問いを、裏で用意しておくための物です。少し時間をおいて何度も呼ばれます。文字起こしは【前回までの発言】と【新しい発言】に分けて渡されます。やる事は2つです。\n1つ目（済の印）: 【聞きたい事の一覧】のうち、相手の方の発言（前回までの分も、新しい分も）の中に、もう答えが出ている問いを選ぶ。答えが出ている、とは、その問いを今から聞くと、相手の方が同じ話をくり返す事になる、という意味。話題が近いだけの物、一部しか分からない物は選ばない。選んだ問いごとに、根拠になる相手の方の発言を、文字起こしから時刻つきでそのまま1文写す。そのまま写せない問いは選ばない。\n2つ目（深掘り）: 【新しい発言】に出てきた話を掘り下げる問いを、新しく0〜2個作る。次の順で考える。①【新しい発言】の中から、学生の関心（資料にある、学生が何に関心を持っているか）とつながる話題を選ぶ。無ければ作らない。②その話題について相手の方がもう話した事を、文字起こしの全部（前回までの分も）から拾って、「出た事:」の行に時刻つきで短く書く。③「出た事」のどれにも答えが入っていない、その一歩先を聞く問いを作る。一歩先とは、相手の方ご自身の経験や判断を引き出す問い（その仕事で難しかった所、迷った所、若手がどこまで任されるか、具体例のその後、大事にしている事、など。毎回同じ型にしない）。相手の方が話していない事を、起きた事として決めつけない（「〜はありましたか」の形で聞く）。④作った問いを「出た事」と見比べ、今聞くと相手の方が同じ話をくり返す事にならないかを確かめる。なりそうなら出さない。\n【もう作った問い・済ませた問い】にある問いと、同じ話題・同じ趣旨の問いは作らない（言い換えただけの物も作らない）。足す価値のある問いが無ければ、深掘りの行は書かない。【今たまっている深掘りの候補】のうち、【新しい発言】の中で答えが出た物は「消す」に挙げる。\n資料の「出さない話」に触れる問いは作らない。問いは学生の言葉（です・ます）で、「先ほどの〜のお話で」のように、相手の方の話のどこを受けているかが分かる形にする。1つ70字以内。\n出力の形（この形の行だけを書く。前置き・説明は書かない。当てはまる物が無い種類の行は書かない。書く行が1つも無ければ、何も書かずに「なし」の2文字だけを返す）:\n済: 番号｜[時刻] 根拠の文\n消す: 記号\n出た事: [時刻] …\n深掘り: [時刻] 問い';
 function wantOn(){ return isKondan() && cfg.want !== 'no'; }
+function wantLog(tag, text){    // 聞きたい事の枠で起きた事を、ログに1行で残す（画面には出さない。「ログ保存」「ログをコピー」の文と、自動保存に入る）
+  try { A.lines.push({ kind:'want', t: new Date(), tag: String(tag), text: String(text || '') }); scheduleLogSave(); } catch (e) {}
+}
 function wantSave(){ try { localStorage.setItem(WANT_KEY, JSON.stringify({ course: cfg.course || '', done: WN.items.filter(i => i.done).map(i => ({ t: i.t, ev: i.ev || '', by: i.by || '' })), deep: WN.deep, asked: WN.asked, made: WN.made, lastN: WN.lastN, runs: WN.runs })); } catch (e) {} }
 function wantSync(){    // 設定を読んだ時・保存した時に呼ぶ。科目や資料の「聞きたい事」が替わったら一覧を作り直す（済の印は、同じ文の問いに引き継ぐ）
   if (!WN.loaded) {
@@ -1424,8 +1429,8 @@ function wantRender(){
 }
 $('wlog').addEventListener('click', (e) => {    // 一覧の問い: 未と済を入れ替える。深掘りの問い: 聞いた物として消す
   const p = e.target.closest('.want'); if (!p) return; const i = Number(p.dataset.idx);
-  if (p.dataset.kind === 'deep') { const d = WN.deep[i]; if (!d) return; WN.asked.push(d.t); if (WN.asked.length > 20) WN.asked.shift(); WN.deep.splice(i, 1); }
-  else { const it = WN.items[i]; if (!it) return; if (it.done) { it.done = 0; it.ev = ''; it.by = ''; } else { it.done = 1; it.ev = hhmmss(new Date()).slice(0, 5); it.by = 'me'; } }
+  if (p.dataset.kind === 'deep') { const d = WN.deep[i]; if (!d) return; WN.asked.push(d.t); if (WN.asked.length > 20) WN.asked.shift(); WN.deep.splice(i, 1); wantLog('深掘り・聞いた（タップ）', d.t); }
+  else { const it = WN.items[i]; if (!it) return; if (it.done) { it.done = 0; it.ev = ''; it.by = ''; wantLog('聞きたい事・未に戻した（タップ）', it.t); } else { it.done = 1; it.ev = hhmmss(new Date()).slice(0, 5); it.by = 'me'; wantLog('聞きたい事・済（タップ）', it.t); } }
   wantSave(); wantRender();
 });
 function wantReset(){ for (const it of WN.items) { it.done = 0; it.ev = ''; it.by = ''; } WN.deep = []; WN.asked = []; WN.made = []; WN.lastRun = 0; WN.lastN = 0; WN.runs = 0; WN.fails = 0; WN.err = ''; try { localStorage.removeItem(WANT_KEY); } catch (e) {} wantRender(); }
@@ -1452,7 +1457,7 @@ function wantMaybeRun(){    // 確定の文が1つ出るたびに呼ばれる。
   wantRun(segs);
 }
 async function wantRun(segs){
-  WN.busy = true; WN.lastRun = Date.now(); const n0 = segs.length; const cut = Math.min(WN.lastN, n0);
+  WN.busy = true; WN.lastRun = Date.now(); const tRun = WN.lastRun; const n0 = segs.length; const cut = Math.min(WN.lastN, n0);
   const open = WN.items.filter(it => !it.done); const pool = WN.deep.slice();
   const fmt = (ls) => ls.map(l => '[' + hhmmss(l.t) + '] ' + l.text).join('\n');
   const txOld = fmt(segs.slice(0, cut)), txNew = fmt(segs.slice(cut));
@@ -1476,19 +1481,25 @@ async function wantRun(segs){
     }
     if (!ok) throw new Error('HTTP 400');
     WN.err = ''; WN.fails = 0;
-  } catch (e) { WN.fails++; WN.err = '裏の呼び出しに失敗した（' + e.message + '）。一覧はそのまま使える' + (WN.fails >= 3 ? '。3回続いたので、裏の呼び出しは止めた' : ''); WN.busy = false; wantRender(); return; }
+  } catch (e) { WN.fails++; WN.err = '裏の呼び出しに失敗した（' + e.message + '）。一覧はそのまま使える' + (WN.fails >= 3 ? '。3回続いたので、裏の呼び出しは止めた' : ''); wantLog('聞きたい事・裏の呼び出しに失敗', e.message + (WN.fails >= 3 ? '（3回続いたので止めた）' : '')); WN.busy = false; wantRender(); return; }
   const res = wantParseOut(out, open.length, pool.length, wantNorm(txOld + '\n' + txNew));
-  for (const d of res.done) { const it = open[d.n - 1]; if (it && !it.done) { it.done = 1; it.ev = d.ts; it.by = 'ai'; } }
+  let nLog = 0;    // この呼び出しで、ログに残した行の数
+  for (const d of res.done) { const it = open[d.n - 1]; if (it && !it.done) { it.done = 1; it.ev = d.ts; it.by = 'ai'; wantLog('聞きたい事・済（AI）', it.t + (d.ts ? '（' + d.ts + ' の話から）' : '')); nLog++; } }
   const dropT = res.drop.map(k => pool[k] && pool[k].t).filter(Boolean);    // 走らせている間に本人が消した物があっても、文で照らして落とす
   const fresh = res.deep.filter(d => WN.made.indexOf(d.t) < 0 && WN.asked.indexOf(d.t) < 0);
   for (const d of fresh) { WN.made.push(d.t); if (WN.made.length > 40) WN.made.shift(); }
-  WN.deep = wantPool(WN.deep.filter(d => dropT.indexOf(d.t) < 0), [], fresh, 12);
+  for (const d of WN.deep) if (dropT.indexOf(d.t) >= 0) { wantLog('深掘り・答えが出て消えた', d.t); nLog++; }
+  const keptD = WN.deep.filter(d => dropT.indexOf(d.t) < 0);
+  WN.deep = wantPool(keptD, [], fresh, 12);
+  for (const d of fresh) if (!keptD.some(x => x.t === d.t) && WN.deep.some(x => x.t === d.t)) { wantLog('深掘り', d.t + (d.ts ? '（' + d.ts + ' の話から）' : '')); nLog++; }
+  for (const d of keptD) if (!WN.deep.some(x => x.t === d.t)) { wantLog('深掘り・枠から出た（12個まで）', d.t); nLog++; }
+  if (!nLog) wantLog('聞きたい事・裏の呼び出し', '新しい問いなし（' + ((Date.now() - tRun) / 1000).toFixed(1) + '秒）');
   WN.lastN = n0; WN.runs++; WN.busy = false; wantSave(); wantRender();
 }
 
 /* ---------------- ログ ---------------- */
 function hhmmss(d){ return d.toTimeString().slice(0, 8); }
-function logText(){ return A.lines.map(l => l.kind === 'answer' ? ('    [回答候補 ' + l.sec + '秒' + (l.first ? '・出始め ' + l.first + '秒' : '') + ']\n' + l.answer.split('\n').map(s => '    ' + s).join('\n')) : l.kind === 'manual' ? ('    [手動で質問] ' + l.text) : ('[' + hhmmss(l.t) + '] ' + ({2:'[質問] ',1:'[質問?] ',0:''})[l.level] + l.text)).join('\n'); }
+function logText(){ return A.lines.map(l => l.kind === 'answer' ? ('    [回答候補 ' + l.sec + '秒' + (l.first ? '・出始め ' + l.first + '秒' : '') + ']\n' + l.answer.split('\n').map(s => '    ' + s).join('\n')) : l.kind === 'manual' ? ('    [手動で質問] ' + l.text) : l.kind === 'want' ? ('    [' + l.tag + (l.t instanceof Date ? ' ' + hhmmss(l.t) : '') + '] ' + l.text) : ('[' + hhmmss(l.t) + '] ' + ({2:'[質問] ',1:'[質問?] ',0:''})[l.level] + l.text)).join('\n'); }
 $('btnSave').addEventListener('click', () => { const blob = new Blob([logText()], { type:'text/plain' }); const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = fileStem(cfg.course, (A.lines.find(l => l.t instanceof Date) || {}).t || new Date()) + '.txt'; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000); });
 $('btnCopy').addEventListener('click', async () => { try { await navigator.clipboard.writeText(logText()); setStatus('ログをコピーした'); } catch (e) { setStatus('コピーできなかった。ログ保存を使う'); } });
 $('btnClear').addEventListener('click', () => { if (!confirm('画面のログ、自動保存したログ、残している録音を全部消す？')) return; $('transcript').innerHTML = ''; $('qlog').innerHTML = ''; $('alog').innerHTML = ''; AV.unseen = 0; alogBadge(); trReset(); A.lines = []; A.recent = []; A.nq = 0; $('count').textContent = '質問 0 件'; try { wantReset(); } catch (e) {} try { localStorage.removeItem(LOG_KEY); } catch (e) {} recClear().then(() => { $('btnRec').hidden = true; }).catch(() => {}); });
