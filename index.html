@@ -201,7 +201,8 @@ body.quiet .qitem.weak{color:var(--muted)}
       <label>科目名（自由入力。選ぶとここに入る）<input type="text" id="course" placeholder="連結財務諸表論"></label>
     </div>
     <div class="row">
-      <label>Gemini APIキー（文字起こし。控えのキーは、空白で区切って2つ目に書く）<input type="password" id="gkey" autocomplete="off" placeholder="AIza..."></label>
+      <label>Gemini APIキー（文字起こし）<input type="password" id="gkey" autocomplete="off" placeholder="AIza..."></label>
+      <label>Gemini APIキーの控え（空でもよい）<input type="password" id="gkey2" autocomplete="off" placeholder="ふだんのキーが止まった時だけ使う"></label>
       <label>文字起こしモデル<select id="asrModel"><option value="gemini-3.5-flash">gemini-3.5-flash（既定・速い）</option><option value="gemini-3.7-flash">gemini-3.7-flash（用語に強い。確定の文が1秒ほど遅い）</option><option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite（速い）</option><option value="gemini-3.8-flash">gemini-3.8-flash</option><option value="oai-rt">OpenAI リアルタイム（gpt-4o-transcribe・話している途中から出る）</option><option value="oai-rt-mini">OpenAI リアルタイム mini（速くて安い）</option></select></label>
       <label>OpenAI APIキー（リアルタイムを選んだ時だけ）<input type="password" id="okey" autocomplete="off" placeholder="sk-..."></label>
     </div>
@@ -255,7 +256,7 @@ const ANTHROPIC_URL = 'https://api.anthropic.com/v1/messages';
 const LS_KEY = 'lq_settings_v1';
 
 /* ---------------- 設定 ---------------- */
-const defaults = { course:'', gkey:'', akey:'', asrModel:'gemini-3.5-flash', okey:'', llm:'sonnet', silence:'0.6', answerWeak:'yes', qShow:'show', rawMic:'raw', audioIn:'mic', quiet:'no', rec:'yes', asrVocab:'no', live:'yes', follow:'yes', want:'opus', ghtoken:'', notes:'', notesName:'' };
+const defaults = { course:'', gkey:'', gkey2:'', akey:'', asrModel:'gemini-3.5-flash', okey:'', llm:'sonnet', silence:'0.6', answerWeak:'yes', qShow:'show', rawMic:'raw', audioIn:'mic', quiet:'no', rec:'yes', asrVocab:'no', live:'yes', follow:'yes', want:'opus', ghtoken:'', notes:'', notesName:'' };
 let cfg = Object.assign({}, defaults);
 function loadCfg(){ try { const s = localStorage.getItem(LS_KEY); if (s) cfg = Object.assign({}, defaults, JSON.parse(s)); } catch (e) {} notesMigrate(); try { quickRender(); } catch (e) {} try { qPaneApply(); } catch (e) {} try { wantSync(); } catch (e) {} }
 function saveCfg(){ try { localStorage.setItem(LS_KEY, JSON.stringify(cfg)); } catch (e) {} try { quickRender(); } catch (e) {} try { qPaneApply(); } catch (e) {} try { wantSync(); } catch (e) {} }
@@ -362,8 +363,8 @@ function autoCourse(){
   }
 }
 function applyQuiet(){ document.body.classList.toggle('quiet', cfg.quiet === 'yes'); }
-function cfgToForm(){ for (const k of ['course','gkey','akey','asrModel','okey','llm','silence','answerWeak','qShow','rawMic','audioIn','quiet','rec','asrVocab','live','follow','want','ghtoken','notes']) { const el = $(k); if (el) el.value = cfg[k] || ''; } NF.course = notesKey(cfg.course); NF.by = {}; NF.dirty = false; fillCoursePick(); syncCoursePick(); updateNotesInfo(); kdRowsApply(); }
-function formToCfg(){ for (const k of ['course','gkey','akey','asrModel','okey','llm','silence','answerWeak','qShow','rawMic','audioIn','quiet','rec','asrVocab','live','follow','want','ghtoken','notes']) { const el = $(k); if (el) cfg[k] = (el.value || '').trim(); } GK.i = 0; /* 設定を保存し直したら、Gemini のキーは1つ目から使う */ for (const k in NF.by) { if (k !== notesKey(cfg.course)) notesPut(k, (NF.by[k].text || '').trim(), NF.by[k].name); } notesPut(cfg.course, cfg.notes, cfg.notesName); }
+function cfgToForm(){ for (const k of ['course','gkey','gkey2','akey','asrModel','okey','llm','silence','answerWeak','qShow','rawMic','audioIn','quiet','rec','asrVocab','live','follow','want','ghtoken','notes']) { const el = $(k); if (el) el.value = cfg[k] || ''; } NF.course = notesKey(cfg.course); NF.by = {}; NF.dirty = false; fillCoursePick(); syncCoursePick(); updateNotesInfo(); kdRowsApply(); }
+function formToCfg(){ for (const k of ['course','gkey','gkey2','akey','asrModel','okey','llm','silence','answerWeak','qShow','rawMic','audioIn','quiet','rec','asrVocab','live','follow','want','ghtoken','notes']) { const el = $(k); if (el) cfg[k] = (el.value || '').trim(); } GK.i = 0; /* 設定を保存し直したら、Gemini のキーは1つ目から使う */ for (const k in NF.by) { if (k !== notesKey(cfg.course)) notesPut(k, (NF.by[k].text || '').trim(), NF.by[k].name); } notesPut(cfg.course, cfg.notes, cfg.notesName); }
 function updateNotesInfo(){ const n = ($('notes').value || '').length; $('notesInfo').textContent = n ? ('レジュメ ' + n.toLocaleString() + ' 文字' + (cfg.notesName ? '（' + cfg.notesName + '）' : '')) : 'レジュメなし'; }
 
 /* ---------------- 用語バイアス ---------------- */
@@ -672,12 +673,12 @@ function asrPrompt(sec){
   return p;
 }
 /* ---------------- Gemini のキーの控え ----------------
-   設定の「Gemini APIキー」の欄に、キーを2つ（空白・改行・カンマで区切る）書いておくと、今のキーが通らなくなった時だけ、次のキーに切り替える。
+   設定の「Gemini APIキーの控え」の欄にキーを入れておくと、上の欄のキーが通らなくなった時だけ、控えのキーに切り替える（1つの欄に、空白やカンマで区切って並べて書いても同じ）。
    切り替えるのは、キーそのものが通らない時だけ＝401・403（無効・止められた）、402（前払いの残高切れ）、400 で「API key」と返ってきた時。
    回数の上限（429）や通信の失敗では切り替えない（今までどおり再試行する）。切り替えた後は、この頁を開いている間、次のキーのまま使う。
    声や質問の判定には関わらない（送る音も、返ってくる文の扱いも同じ）。キーが1つだけの時は、今までと同じ動き。 */
 const GK = { i: 0 };
-function gkeys(){ return String(cfg.gkey || '').split(/[\s,、]+/).filter(Boolean); }
+function gkeys(){ return (String(cfg.gkey || '') + ' ' + String(cfg.gkey2 || '')).split(/[\s,、]+/).filter(Boolean); }
 function gkeyNow(){ const ks = gkeys(); return ks[Math.min(GK.i, Math.max(0, ks.length - 1))] || ''; }
 function gkeyIsKeyError(status, txt){ return status === 401 || status === 402 || status === 403 || (status === 400 && /API[ _]key/i.test(txt || '')); }
 function gkeyNext(status){    // 次のキーがあれば切り替えて true。無ければ false（今までどおり、失敗として扱う）
