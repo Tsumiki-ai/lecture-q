@@ -124,6 +124,7 @@ body.quiet .qitem.weak{color:var(--muted)}
 .ans.pre{border-left-style:dashed}
 #quick{display:flex;flex-wrap:wrap;gap:6px;padding:8px 12px 2px}
 #quick[hidden]{display:none}
+#ansHead[hidden]{display:none}
 #qPane[hidden]{display:none}
 #quick button{font-size:13px;line-height:1.2;padding:6px 10px;border-radius:14px;background:transparent;color:var(--fg);border:1px solid var(--ans)}
 .ans.quick{border-left-color:var(--accent)}
@@ -1323,13 +1324,14 @@ function qPaneApply(){ const el = document.getElementById('qPane'); if (!el) ret
    中身は資料にだけ置く（このページには書かない）。授業の時と、段が無い資料の時は、何も出さない。 */
 function quickParse(notes){
   const res = []; const re = /^[ \t\u3000]*【ボタン】[ \t\u3000]*(.+?)[ \t\u3000]*\r?\n([\s\S]*?)\r?\n[ \t\u3000]*【ボタン終わり】/gm; let m;
-  while ((m = re.exec(String(notes || ''))) && res.length < 12) { const name = m[1].trim().slice(0, 14); const text = m[2].replace(/\r/g, '').trim(); if (name && text) res.push({ name, text }); }
+  while ((m = re.exec(String(notes || ''))) && res.length < 16) { const name = m[1].trim().slice(0, 14); const text = m[2].replace(/\r/g, '').trim(); if (name && text) res.push({ name, text }); }
   return res;
 }
 function quickRender(){
   const el = document.getElementById('quick'); if (!el) return;
   const items = isKondan() ? quickParse(cfg.notes) : [];
   el.textContent = ''; el.hidden = !items.length;
+  const h = document.getElementById('ansHead'); if (h) h.hidden = !!items.length;    // ボタンが出ている時は、見出し「回答候補」を出さない（その分、答えの箱を広くする）
   for (const it of items) { const b = document.createElement('button'); b.type = 'button'; b.textContent = it.name; b.addEventListener('click', () => quickShow(it)); el.appendChild(b); }
 }
 function quickShow(it){
