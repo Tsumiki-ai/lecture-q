@@ -38,6 +38,16 @@ button{font:inherit;font-size:14px;padding:8px 14px;border-radius:6px;border:1px
 button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 button.primary{background:var(--accent);color:#00131c;border-color:transparent;font-weight:600}
 button.stop{background:#c62828;color:#fff;border-color:transparent;font-weight:600}
+header button.ic{padding:8px 9px;line-height:1.2;font-variant-numeric:tabular-nums;white-space:nowrap}
+header.tools #status{flex-basis:72px}
+#scr{position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.88);display:flex;align-items:center;justify-content:center;touch-action:none}
+#scr[hidden]{display:none}
+#scrCv{display:block;cursor:crosshair;touch-action:none}
+#scrBar{position:absolute;bottom:10px;left:50%;transform:translateX(-50%);display:flex;gap:10px;align-items:center;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:13px;white-space:nowrap}
+#scrBar button{font-size:13px;padding:4px 10px}
+#scrBar button:disabled{opacity:.45;cursor:default}
+#scrBar label{display:flex;flex-direction:row;align-items:center;gap:5px;cursor:pointer;color:var(--fg);font-size:13px;white-space:nowrap}
+#scrBar label input{margin:0;width:16px;height:16px}
 main{flex:1;display:grid;grid-template-columns:minmax(0,3fr) minmax(300px,2fr);gap:10px;padding:10px 16px;min-height:0}
 @media (max-width:760px){ main{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1.2fr) minmax(0,1fr)} }
 .pane{background:var(--panel);border:1px solid var(--line);border-radius:8px;display:flex;flex-direction:column;min-height:0;min-width:0}
@@ -152,6 +162,8 @@ body.quiet .qitem.weak{color:var(--muted)}
   <span id="lvl" aria-hidden="true">音 0%／床 0%</span>
   <div id="status">設定（右下の歯車）でキーと科目を入れてから開始</div>
   <button id="btnNotesReload" hidden title="つないである資料のファイルを読み直す（Edge が、読んでいいかを聞く）">📄 資料を読み直す</button>
+  <button id="btnScr" class="ic" hidden title="画面の問いを読む: 共有している画面の一部をドラッグで囲んで「送る」を押すと、そこに書いてある問いを AI に送る" aria-label="画面の問いを読む">✂</button>
+  <button id="btnMicTemp" class="ic" hidden title="自分の声を拾う: 押してから、問いを読み上げる。話し終わると、その文を AI に送る" aria-label="自分の声を拾う">🎤</button>
   <button id="btnStart" class="primary">開始</button>
 </header>
 <div id="warnBar" hidden role="alert"><span id="warnText"></span><button type="button" id="warnClose">閉じる</button></div>
@@ -195,6 +207,7 @@ body.quiet .qitem.weak{color:var(--muted)}
   <button id="btnSettings" aria-label="設定">⚙ 設定</button>
 </footer>
 
+<div id="scr" hidden role="dialog" aria-label="画面の切り取り"><canvas id="scrCv"></canvas><div id="scrBar"><span id="scrHint">問いの所をドラッグで囲む</span><label title="チェックを入れると、囲んだ所が問いの形になっていなくても（お題の語だけでも）、賛成か反対かの立場を決めて意見を述べるお題として、AI に送る。入れた状態は、次に開いた時も残る"><input type="checkbox" id="scrOdai"> お題として送る</label><button type="button" id="scrSend" class="primary" disabled>送る</button><button type="button" id="scrCancel">やめる（Esc）</button></div></div>
 <dialog id="dlg">
   <form method="dialog" id="settingsForm">
     <h3>設定</h3>
@@ -515,6 +528,7 @@ async function start(){
   if (isRt()) rtConnect();
   LV.off = false; LV.fails = 0; LV.noVocab = false; liveConnect();
   $('btnStart').textContent = '停止'; $('btnStart').className = 'stop';
+  try { toolsBtn(); } catch (e) {}    // PCの音の時だけ、✂（画面の問いを読む）と 🎤（自分の声を拾う）のボタンを出す
   $('ansHead').textContent = '回答候補' + (cfg.llm === 'off' ? '（オフ）' : '（' + (cfg.llm === 'gemini' ? geminiModel() : claudeModel()) + (cfg.notes ? '・レジュメ有' : '') + '）');
   setStatus((isKondan() ? '懇談・' : '') + '聞き取り中（' + asrLabel() + gkeyTag() + (A.srcKind === 'pc' ? '・PCの音 ' : '・マイク ') + Math.round(A.ctx.sampleRate / 1000) + 'kHz' + (A.srcKind !== 'pc' && cfg.rawMic !== 'auto' ? '・処理オフ' : '') + '）' + (isKondan() && !cfg.notes ? ' ⚠ 懇談の資料が入っていない（設定で読み込む）' : '') + linkMsg);
   if (A.srcKind === 'pc') poCheck(); else warnHide();    // PCの音の時: 出力先がずれていれば警告を出す
@@ -573,10 +587,10 @@ async function poCheck(){
 async function getPcAudio(){
   const md = navigator.mediaDevices;
   if (!md || !md.getDisplayMedia) { const e = new Error('getDisplayMedia が無い'); e.name = 'NoDisplayMedia'; throw e; }
-  const s = await md.getDisplayMedia({ video: { displaySurface: 'monitor' }, audio: { echoCancellation:false, noiseSuppression:false, autoGainControl:false }, systemAudio: 'include', monitorTypeSurfaces: 'include' });
-  s.getVideoTracks().forEach(t => t.stop());
-  const at = s.getAudioTracks();
-  if (!at.length) { const e = new Error('音声トラックが無い'); e.name = 'NoAudioTrack'; throw e; }
+  const s = await md.getDisplayMedia({ video: { displaySurface: 'monitor', frameRate: 2 }, audio: { echoCancellation:false, noiseSuppression:false, autoGainControl:false }, systemAudio: 'include', monitorTypeSurfaces: 'include' });
+  const vt = s.getVideoTracks(), at = s.getAudioTracks();
+  if (!at.length) { vt.forEach(t => t.stop()); const e = new Error('音声トラックが無い'); e.name = 'NoAudioTrack'; throw e; }
+  try { scrKeep(vt); } catch (e) { vt.forEach(t => { try { t.stop(); } catch (e2) {} }); }    // 画面の映像は「画面の問いを読む」のために持っておく。持てない時は、今までどおり捨てる
   return new MediaStream(at);
 }
 function pcAudioError(e){
@@ -586,6 +600,179 @@ function pcAudioError(e){
   return 'PCの音を取れない: ' + e.name + (e.message ? '（' + e.message + '）' : '');
 }
 function pcEnded(){ if (!A.running) return; stop(); setStatus('PCの音の共有が終わったので停止した。続けるなら「開始」を押して選び直す。'); }
+/* ---------------- PCの音の時の道具: 画面の問いを読む（✂）・自分の声を拾う（🎤） ----------------
+   PCの音（相手の方の声）だけを聞き取っている時に、声では来ない問い（画面や紙の文字で出されたお題など）を AI に渡すための道具。
+   どちらも、文を1行、文字起こしの欄に足して、行のタップ（指名）と同じ forceAsk で質問として送る。
+   相手の方の声の流れ（onAudio・区切り・ゲイン・途中の文）には混ぜない。ボタンを押さない限り、マイクは取らず、画面の絵も読まない。 */
+const SELF_NOTE = '【この発言についての注記（アプリから）】この発言は、画面や紙の文字で出された問いを、学生が画面から読み取ったか、自分で読み上げた物で、相手の方の声ではない。'
+  + 'どちらかの立場を選んで意見を述べるお題（「〜は必要か」「AかBか」など）の時は、次の形で書く。'
+  + '「答え:」に、立場を1つ決めて先に言い、理由を2つ、話し言葉で3文以内。「補足:」に、来そうな反論を1つと、その返しを1文。続けて、逆の立場を取るなら言える事を1文。「つなぎ:」の行は書かない。'
+  + 'お題ではない、ふつうの問いの時は、この注記は無視して、ふだんの決まりのとおりに答える。';
+/* ✂ の枠で「お題として送る」にチェックを入れた時の注記。お題の語だけが出された時（問いの形になっていない時）でも、お題として答えさせる */
+const SELF_NOTE_ODAI = '【この発言についての注記（アプリから）】この発言は、面接で画面の文字で出されたお題を、学生が画面から読み取った物で、相手の方の声ではない。'
+  + '問いの形になっていなくても（語や短い句だけでも）、「これについて、賛成か反対か（AかBかの形なら、どちらを取るか）の立場を決めて、意見を述べる」お題として扱う。次の形で書く。'
+  + '「答え:」に、立場を1つ決めて先に言い、理由を2つ、話し言葉で3文以内。「補足:」に、来そうな反論を1つと、その返しを1文。続けて、逆の立場を取るなら言える事を1文。「つなぎ:」の行は書かない。';
+function selfLine(tx, mark, tag, odai){    /* 文字起こしの欄に1行足して（印つき）、その文を質問として送る。odai＝お題として送る（✂ の枠のチェック） */
+  const now = new Date(), ts = hhmmss(now);
+  A.recent.push('[' + ts + '] ' + tx); if (A.recent.length > 40) A.recent.shift();
+  A.lines.push({ kind:'seg', t: now, text: tx, level: 0 }); scheduleLogSave();
+  try { wantLog(tag, tx); } catch (e) {}    /* ログで、相手の方の発言と見分けられるようにする（画面には出ない） */
+  const tr = $('transcript'); const notice = tr.querySelector('.notice'); if (notice) notice.remove();
+  const p = document.createElement('p'); p.className = 'line manual'; p.dataset.text = tx; p.dataset.ts = ts;
+  p.innerHTML = '<span class="ts">' + ts + '</span><span class="tx"></span>'; p.querySelector('.tx').textContent = mark + tx;
+  tr.appendChild(p); trAdded(1);
+  setStatus('質問として送った: ' + tx.slice(0, 40));
+  const q0 = A.qid; forceAsk(tx, ts, undefined, mark, false, odai ? SELF_NOTE_ODAI : SELF_NOTE);
+  try { if (A.qid === q0 + 1) { const box = $('ans' + A.qid); if (box) box.classList.remove('pre'); } } catch (e) {}    /* 注記を付けると「先回り」の見た目（破線）になるので、今できた箱だけ、ふつうの箱に戻す */
+}
+function toolsBtn(){    /* 2つのボタンを、PCの音を聞き取っている間だけ出す */
+  const on = !!(A.running && A.srcKind === 'pc');
+  const s = $('btnScr'); if (s) s.hidden = !(on && SC.track && SC.track.readyState === 'live');
+  const b = $('btnMicTemp'); if (b) { b.hidden = !on; b.className = MM.on ? 'ic stop' : 'ic'; b.textContent = MM.on ? '🎤 ' + Math.max(0, Math.ceil(MM_MAX - (Date.now() - MM.t0) / 1000)) : (MM.opening ? '🎤…' : '🎤'); }
+  const h = document.querySelector('header'); if (h) h.classList.toggle('tools', on);
+}
+function toolsClose(){ micTempClose(); scrDrop(); toolsBtn(); }    /* 停止の時 */
+
+/* ---- ✂ 画面の問いを読む ----
+   開始の時に共有した画面の映像を、捨てずに持っておく（1秒に2枚まで）。押した時に1枚だけ写して、頁の上に重ねて出す。
+   ドラッグで囲んで「送る」（または Enter）を押すと、囲んだ所だけを切り取って Gemini に送り、書いてある問いを文字にする（画面の全体は送らない）。
+   離しただけでは送らない。囲み直せる（囲み間違いを送らないため）。 */
+const SC = { track:null, busy:false, full:null, k:1, drag:null, sel:null };
+const SCR_PROMPT = 'この画像は、オンラインの面接や授業の画面の一部を切り取った物です。画像に書いてある、問い・お題・質問の文を、書いてあるとおりに、1つにまとめて書き出してください。前置き・説明・読み仮名は書かない。問いの文が見当たらない時は、画像に書いてある文字を、そのまま書き出す。文字が1つも読めない時は「なし」とだけ書く。';
+function scrKeep(vt){
+  scrDrop();
+  SC.track = vt[0] || null; for (let i = 1; i < vt.length; i++) vt[i].stop();
+  if (SC.track) SC.track.addEventListener('ended', () => { SC.track = null; scrClose(); toolsBtn(); });
+}
+function scrDrop(){ scrClose(); try { SC.track && SC.track.stop(); } catch (e) {} SC.track = null; }
+async function scrGrab(){    /* いまの画面の絵を1枚写す */
+  const tr = SC.track; if (!tr || tr.readyState !== 'live') throw new Error('画面の映像が無い');
+  const late = (ms, msg) => new Promise((_, ng) => setTimeout(() => ng(new Error(msg)), ms));
+  const cv = document.createElement('canvas');
+  if (window.ImageCapture) {
+    try { const bmp = await Promise.race([new ImageCapture(tr).grabFrame(), late(2500, 'timeout')]); cv.width = bmp.width; cv.height = bmp.height; cv.getContext('2d').drawImage(bmp, 0, 0); try { bmp.close(); } catch (e) {} if (cv.width && cv.height) return cv; } catch (e) {}
+  }
+  const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.srcObject = new MediaStream([tr]);    /* 上の方法で取れない時: 見えない video に流して、1枚目が来たら写す */
+  try { await Promise.race([new Promise(ok => { v.onloadeddata = ok; v.play().catch(() => {}); }), late(3000, '画面の絵が来ない')]); cv.width = v.videoWidth; cv.height = v.videoHeight; cv.getContext('2d').drawImage(v, 0, 0); }
+  finally { try { v.pause(); v.srcObject = null; } catch (e) {} }
+  if (!cv.width || !cv.height) throw new Error('画面の絵が空');
+  return cv;
+}
+function scrDraw(){
+  const cv = $('scrCv'), g = cv.getContext('2d'), d = cv.width / (parseFloat(cv.style.width) || cv.width), s = SC.sel;
+  g.drawImage(SC.full, 0, 0, cv.width, cv.height);
+  if (!s) return;
+  g.fillStyle = 'rgba(0,0,0,.55)'; g.fillRect(0, 0, cv.width, cv.height);
+  g.drawImage(SC.full, s.x * SC.k, s.y * SC.k, s.w * SC.k, s.h * SC.k, s.x * d, s.y * d, s.w * d, s.h * d);
+  g.strokeStyle = '#4fc3f7'; g.lineWidth = 2 * d; g.strokeRect(s.x * d, s.y * d, s.w * d, s.h * d);
+}
+async function scrOpen(){
+  if (SC.busy || !A.running || !SC.track) return; SC.busy = true;
+  try { SC.full = await scrGrab(); } catch (e) { SC.busy = false; SC.full = null; setStatus('画面の絵を取れなかった: ' + e.message); return; }
+  if (!A.running) { scrClose(); return; }
+  const cv = $('scrCv'), fit = Math.min((window.innerWidth - 16) / SC.full.width, (window.innerHeight - 16) / SC.full.height, 1);
+  const cw = Math.max(1, Math.round(SC.full.width * fit)), ch = Math.max(1, Math.round(SC.full.height * fit)), dpr = Math.min(2, window.devicePixelRatio || 1);
+  cv.style.width = cw + 'px'; cv.style.height = ch + 'px'; cv.width = Math.round(cw * dpr); cv.height = Math.round(ch * dpr);
+  SC.k = SC.full.width / cw; SC.sel = null; SC.drag = null; $('scr').hidden = false; scrDraw(); scrBar();
+}
+function scrClose(){ const b = $('scr'); if (b) b.hidden = true; SC.full = null; SC.sel = null; SC.drag = null; SC.busy = false; scrBar(); }
+function scrOk(){ const s = SC.sel; return !!(SC.full && !SC.drag && s && s.w >= 12 && s.h >= 12); }    /* 送れる範囲が囲んであるか */
+function scrBar(){ const ok = scrOk(); const b = $('scrSend'); if (b) b.disabled = !ok; const h = $('scrHint'); if (h) h.textContent = ok ? '囲み直せる。よければ「送る」（Enter）' : '問いの所をドラッグで囲む'; }
+function scrPt(e){ const r = $('scrCv').getBoundingClientRect(); return { x: Math.max(0, Math.min(r.width, e.clientX - r.left)), y: Math.max(0, Math.min(r.height, e.clientY - r.top)) }; }
+$('scrCv').addEventListener('pointerdown', (e) => { if (!SC.full) return; e.preventDefault(); SC.drag = scrPt(e); SC.sel = null; scrBar(); try { $('scrCv').setPointerCapture(e.pointerId); } catch (e2) {} });
+$('scrCv').addEventListener('pointermove', (e) => { if (!SC.drag || !SC.full) return; const p = scrPt(e); SC.sel = { x: Math.min(p.x, SC.drag.x), y: Math.min(p.y, SC.drag.y), w: Math.abs(p.x - SC.drag.x), h: Math.abs(p.y - SC.drag.y) }; scrDraw(); });
+$('scrCv').addEventListener('pointerup', () => { if (!SC.drag || !SC.full) return; SC.drag = null; const s = SC.sel; if (!(s && s.w >= 12 && s.h >= 12)) SC.sel = null; scrDraw(); scrBar(); });    /* 離しただけでは送らない */
+$('scrSend').addEventListener('click', () => { if (scrOk()) scrSend(SC.sel); });
+$('scrCv').addEventListener('pointercancel', () => { SC.drag = null; SC.sel = null; if (SC.full) scrDraw(); scrBar(); });
+$('scrCancel').addEventListener('click', scrClose);
+try { $('scrOdai').checked = localStorage.getItem('lq_scr_odai') === '1'; } catch (e) {}    /* 「お題として送る」のチェックは、この端末に覚えておく（面接の前に入れておけば、本番で押し直さなくて済む） */
+$('scrOdai').addEventListener('change', () => { try { localStorage.setItem('lq_scr_odai', $('scrOdai').checked ? '1' : '0'); } catch (e) {} });
+document.addEventListener('keydown', (e) => { if ($('scr').hidden) return; if (e.key === 'Escape') { e.preventDefault(); scrClose(); } else if (e.key === 'Enter') { e.preventDefault(); if (scrOk()) scrSend(SC.sel); } });
+$('btnScr').addEventListener('click', scrOpen);
+async function scrSend(s){    /* 囲んだ所だけを切り取って、文字にして、質問として送る */
+  let data = ''; const odai = !!($('scrOdai') && $('scrOdai').checked);
+  try {
+    const sx = Math.round(s.x * SC.k), sy = Math.round(s.y * SC.k), sw = Math.max(1, Math.round(s.w * SC.k)), sh = Math.max(1, Math.round(s.h * SC.k));
+    const z = Math.min(1600 / Math.max(sw, sh), Math.min(sw, sh) < 200 ? 2 : 1);    /* 長い辺は 1600px まで。細い切り取りは、読みやすいように2倍まで広げる */
+    const out = document.createElement('canvas'); out.width = Math.max(1, Math.round(sw * z)); out.height = Math.max(1, Math.round(sh * z));
+    const g = out.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(SC.full, sx, sy, sw, sh, 0, 0, out.width, out.height);
+    data = out.toDataURL('image/jpeg', 0.92).split(',')[1] || '';
+  } catch (e) { scrClose(); setStatus('切り取りに失敗: ' + e.message); return; }
+  scrClose();
+  if (!data) { setStatus('切り取りに失敗（絵が空）'); return; }
+  setStatus('画面の文字を読んでいる…');
+  let tx = '';
+  try {
+    const body = { contents:[{ role:'user', parts:[{ text: SCR_PROMPT }, { inline_data:{ mime_type:'image/jpeg', data } }] }], generationConfig:{ temperature:0, maxOutputTokens:400, thinkingConfig:{ thinkingBudget:0 } } };
+    const j = await geminiJson(geminiModel(), body); const c = (j.candidates || [])[0];
+    tx = c ? ((c.content || {}).parts || []).map(p => p.text || '').join('') : '';
+  } catch (e) { setStatus('画面の文字を読めなかった: ' + e.message); return; }
+  tx = tx.split('\n').map(x => x.trim()).filter(Boolean).join(' ').replace(/^[「『"]+|[」』"]+$/g, '').trim().slice(0, 400);
+  if (!tx || /^(なし|無し)[。.]?$/.test(tx)) { setStatus('囲んだ所から、文字を読めなかった。もう一度 ✂ を押して囲み直す'); return; }
+  selfLine(tx, '✂ ', odai ? '画面から読んだお題' : '画面から読んだ問い', odai);
+}
+
+/* ---- 🎤 自分の声を拾う ----
+   マイクの音は別に溜めて、止まった時に1つの音として文字に起こす。
+   止まる時: もう一度押した時・話し終わって約1.2秒たった時・押してから MM_MAX 秒たった時。
+   マイクは、最初に押した時に取って、停止を押すまで持っておく（2回目から、押してすぐ拾えるように）。 */
+const MM = { on:false, opening:false, stream:null, src:null, proc:null, sink:null, bufs:[], n:0, t0:0, timer:null, speech:0, quiet:0, started:false, peak:0 };
+const MM_MAX = 20;    /* 1回に拾う長さの上限（秒） */
+/* 🎤 の音は、ふだんの文字起こしとは別の頼み方で文字にする。ふだんの頼み方（懇談の録音の一部）のままだと、短い問いを読み上げた時に、
+   問いの答えのような文を作ってしまう事があった（2026-12-03 の試験）。ふだんの文字起こし（transcribe・asrPrompt）は変えない。 */
+const MIC_PROMPT = ['この音声は、1人の人が、紙や画面に書いてある問いやお題を、そのまま読み上げた物（数秒〜20秒）です。聞こえた言葉を、言ったとおりに文字にしてください。', '- 問いに答えない。意見・説明・続きの文を足さない。聞こえた言葉だけを書く。', '- 言い換え・要約はしない。聞き取れない所は飛ばし、推測で埋めない。', '- 疑問の文の終わりには「？」を付ける。出力は、文字起こしの文だけ。', '- 言葉が無い時は「[無音]」とだけ書く。'].join(String.fromCharCode(10));    /* NL は、この後ろの行で作られるので、ここでは使わない */
+async function micTempAsr(y){
+  const body = { contents:[{ role:'user', parts:[{ text: MIC_PROMPT }, { inline_data:{ mime_type:'audio/wav', data: b64(toWav(y)) } }] }], generationConfig:{ temperature:0, maxOutputTokens:400, thinkingConfig:{ thinkingBudget:0 } } };
+  const j = await geminiJson(geminiModel(), body); const c = (j.candidates || [])[0];
+  const text = c ? ((c.content || {}).parts || []).map(p => p.text || '').join('') : '';
+  return text.split(NL).map(x => x.trim()).filter(x => x && !/^[\[［（(]\s*(無音|雑音|なし)/.test(x)).join(' ').trim().slice(0, 400);
+}
+async function micTempOn(){
+  if (!A.running || A.srcKind !== 'pc' || MM.on || MM.opening || !A.ctx) return;
+  MM.opening = true; toolsBtn();
+  try {
+    if (!MM.stream || !MM.stream.getAudioTracks().some(t => t.readyState === 'live')) {
+      micTempClose(); MM.opening = true; toolsBtn();
+      const s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation:true, noiseSuppression:true, autoGainControl:true } });
+      if (!A.running || !A.ctx || A.ctx.state === 'closed') { s.getTracks().forEach(t => t.stop()); MM.opening = false; toolsBtn(); return; }    /* 用意している間に停止された */
+      MM.stream = s; MM.src = A.ctx.createMediaStreamSource(s); MM.proc = A.ctx.createScriptProcessor(4096, 1, 1);
+      MM.sink = A.ctx.createGain(); MM.sink.gain.value = 0;    /* 音は鳴らさない */
+      MM.proc.onaudioprocess = micTempAudio;
+      MM.src.connect(MM.proc); MM.proc.connect(MM.sink); MM.sink.connect(A.ctx.destination);
+    }
+  } catch (e) { micTempClose(); toolsBtn(); setStatus('マイクが使えない: ' + (e.name || e.message) + '。アドレス欄の左の印から、このページのマイクを許可する'); return; }
+  MM.opening = false;
+  MM.bufs = []; MM.n = 0; MM.speech = 0; MM.quiet = 0; MM.started = false; MM.peak = 0; MM.t0 = Date.now(); MM.on = true;
+  clearInterval(MM.timer); MM.timer = setInterval(() => { if (!MM.on) return; if (Date.now() - MM.t0 >= MM_MAX * 1000) micTempOff(); else toolsBtn(); }, 500);
+  toolsBtn(); setStatus('自分の声を拾っている。問いを読み上げる（話し終わると自動で送る・もう一度押してもすぐ送る）');
+}
+function micTempAudio(ev){
+  if (!MM.on) return;
+  const x = ev.inputBuffer.getChannelData(0); const c = new Float32Array(x.length); c.set(x); MM.bufs.push(c); MM.n += c.length;
+  let s = 0, pk = 0; for (let i = 0; i < c.length; i++) { const a = c[i] < 0 ? -c[i] : c[i]; s += a * a; if (a > pk) pk = a; }
+  const rms = Math.sqrt(s / c.length), sec = c.length / ev.inputBuffer.sampleRate; if (pk > MM.peak) MM.peak = pk;
+  if (rms > 0.02) { MM.speech += sec; MM.quiet = 0; if (MM.speech >= 0.25) MM.started = true; } else if (rms < 0.008) MM.quiet += sec; else MM.quiet = 0;
+  if (MM.started && MM.quiet >= 1.2) setTimeout(micTempOff, 0);    /* 話し終わった */
+}
+async function micTempOff(){
+  if (!MM.on) return; MM.on = false; clearInterval(MM.timer); MM.timer = null;
+  const bufs = MM.bufs, n = MM.n, peak = MM.peak, rate = A.ctx ? A.ctx.sampleRate : 48000; MM.bufs = []; MM.n = 0; toolsBtn();
+  if (n < rate * 0.4 || peak < 0.004) { setStatus('自分の声が入らなかった（マイクの音が小さいか、短すぎる）'); return; }
+  const raw = new Float32Array(n); let o = 0; for (const b of bufs) { raw.set(b, o); o += b.length; }
+  const y = makeResampler(rate, SR)(raw); const g = Math.min(40, 0.6 / peak);    /* 一番大きい所が 0.6 になるようにそろえる（上げるのは40倍まで） */
+  for (let i = 0; i < y.length; i++) { const v = y[i] * g; y[i] = v > 1 ? 1 : v < -1 ? -1 : v; }
+  setStatus('自分の声を文字にしている…');
+  let tx = ''; try { tx = await micTempAsr(y); } catch (e) { setStatus('自分の声の文字起こしに失敗: ' + e.message); return; }
+  if (!tx) { setStatus('自分の声を文字にできなかった。もう一度 🎤 を押して話す'); return; }
+  selfLine(tx, '🎤 ', '自分の声（マイク）');
+}
+function micTempClose(){    /* マイクを放して、元の状態に戻す（停止の時・マイクが取れなかった時） */
+  MM.on = false; MM.opening = false; clearInterval(MM.timer); MM.timer = null; MM.bufs = []; MM.n = 0;
+  try { if (MM.proc) MM.proc.onaudioprocess = null; MM.src && MM.src.disconnect(); MM.proc && MM.proc.disconnect(); MM.sink && MM.sink.disconnect(); } catch (e) {}
+  try { MM.stream && MM.stream.getTracks().forEach(t => t.stop()); } catch (e) {}
+  MM.stream = null; MM.src = null; MM.proc = null; MM.sink = null;
+}
+$('btnMicTemp').addEventListener('click', () => { if (MM.on) micTempOff(); else micTempOn(); });
 function micConstraints(){ const raw = cfg.rawMic !== 'auto'; return { audio: raw ? { echoCancellation:false, noiseSuppression:false, autoGainControl:false } : true }; }
 function wireAudio(){
   try { A.proc && A.proc.disconnect(); A.src && A.src.disconnect(); A.gain && A.gain.disconnect(); } catch (e) {}
@@ -645,6 +832,7 @@ document.addEventListener('touchend', tapRecover, { passive: true });
 document.addEventListener('click', tapRecover);
 function stop(){
   A.running = false; clearInterval(A.diagTimer); rtClose(); liveClose(); recStop(); saveLog(); syncNow();
+  try { toolsClose(); } catch (e) {}    // 一時的に取ったマイクと、持っていた画面の映像を放して、✂ と 🎤 のボタンを隠す
   try { A.proc && A.proc.disconnect(); A.src && A.src.disconnect(); A.gain && A.gain.disconnect(); } catch (e) {}
   try { A.stream && A.stream.getTracks().forEach(t => { t.onended = null; t.onunmute = null; t.stop(); }); } catch (e) {}
   try { if (A.ctx) A.ctx.onstatechange = null; A.ctx && A.ctx.close(); } catch (e) {}
