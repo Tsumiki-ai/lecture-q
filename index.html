@@ -396,10 +396,11 @@ function buildVocab(text, limit){
   return out.join('、');
 }
 
-/* ---------------- 聞き取りの用語（懇談・面接の時だけ） ----------------
+/* ---------------- 聞き取りの用語（資料に行がある時。懇談・面接でも授業でも） ----------------
    資料の中の「【聞き取りの用語】語、語、…」の1行に書いた語だけを、文字起こしに渡す（確定の文の指示文と、話している途中の文の両方）。
    聞き取りにくい固有の語（略語など）を数語だけ書く。ふつうの語を入れると、聞こえていない所にその語が紛れ込みやすくなる。
-   行が無い時と授業の時は、何も渡さない（設定の「文字起こしに用語を渡す」は今までどおり）。声の判定と質問の判定には関わらない。 */
+   行が無い時は、何も渡さない（設定の「文字起こしに用語を渡す」は今までどおり。行がある時は、行の語の方を使う）。声の判定と質問の判定には関わらない。
+   2026-12-05: 授業の科目でも、資料にこの行があれば渡すようにした（それまでは懇談・面接の時だけ）。 */
 const KT = { src: null, course: null, terms: [] };
 function asrTerms(notes){
   const m = /^[ \t　]*【聞き取りの用語】[ \t　]*(.+)$/m.exec(String(notes || '')); if (!m) return [];
@@ -408,7 +409,7 @@ function asrTerms(notes){
   return out;
 }
 function kdTerms(){    // 今の科目と資料で渡す語（資料か科目が替わった時だけ読み直す）
-  if (KT.src !== cfg.notes || KT.course !== cfg.course) { KT.src = cfg.notes; KT.course = cfg.course; KT.terms = isKondan() ? asrTerms(cfg.notes) : []; }
+  if (KT.src !== cfg.notes || KT.course !== cfg.course) { KT.src = cfg.notes; KT.course = cfg.course; KT.terms = asrTerms(cfg.notes); }
   return KT.terms;
 }
 
@@ -857,7 +858,7 @@ const SILENCE_MARKS = ['無音', '雑音', '聞き取れ', '音声なし', '発�
 function asrPrompt(sec){
   const c = cfg.course || '大学院の授業';
   let p = (isKondan() ? 'これは、学生と監査法人の方のオンラインの懇談（' + c + '）の録音の一部（約' : 'これは' + c + 'の講義の録音の一部（約') + Math.round(sec) + '秒）です。話された日本語を逐語的に文字起こししてください。\n- 要約・言い換え・補足はしない。言い淀みや相づちは省いてよいが、言葉は変えない。\n- 文ごとに改行する。疑問文の文末には「？」を付ける。\n- 無音・雑音・咳・物音だけで言葉が無いときは「[無音]」とだけ書く。聞き取れない部分は飛ばし、推測で埋めない。\n- 出力は文字起こしのテキストのみ。前置き・説明・記号は書かない。';
-  const kt = kdTerms();    // 資料に「聞き取りの用語」の行があれば、その語だけを渡す（懇談・面接の時）
+  const kt = kdTerms();    // 資料に「聞き取りの用語」の行があれば、その語だけを渡す（懇談・面接でも授業でも）
   if (kt.length) p += '\n用語（この授業でよく出る語。聞こえた語の表記を揃えるためだけに使う。聞こえていない語をこの一覧から補ってはいけない）: ' + kt.join('、');
   else if (A.vocab && cfg.asrVocab === 'yes') p += '\n用語（この授業でよく出る語。聞こえた語の表記を揃えるためだけに使う。聞こえていない語をこの一覧から補ってはいけない）: ' + A.vocab;
   return p;
