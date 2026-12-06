@@ -752,8 +752,24 @@ function micOdai(){ const c = document.getElementById('micOdai'); return !!(c &&
 function micLiveShow(text){    /* 途中の文を出す（空を渡すと消す） */
   const tr = $('transcript'); let el = tr.querySelector('.line.micp');
   if (!text) { if (el) el.remove(); return; }
-  if (!el) { el = document.createElement('p'); el.className = 'line micp'; el.innerHTML = '<span class="ts"></span><span class="tx"></span>'; tr.appendChild(el); }
-  el.querySelector('.ts').textContent = hhmmss(new Date()); el.querySelector('.tx').textContent = '🎤 ' + text; trAdded(0);
+  if (!el) { el = document.createElement('p'); el.className = 'line micp'; el.title = '押すと、この時点の文を、すぐ AI に送る'; el.innerHTML = '<span class="ts"></span><span class="tx"></span>'; tr.appendChild(el);
+    el.addEventListener('click', (e) => { e.stopPropagation(); micLiveSend(); }); }    /* 行の押し方は、ここで受ける（文字起こしの欄の、ふつうの行の押し方には渡さない） */
+  el.dataset.mic = text; el.querySelector('.ts').textContent = hhmmss(new Date()); el.querySelector('.tx').textContent = '🎤 ' + text; trAdded(0);
+}
+function micLiveSend(){    /* 途中の文の行を押した時: その時点の文を、すぐ AI に送る。拾うのは、そこで止める（確定の文は待たない・二重に送らない） */
+  const el = $('transcript').querySelector('.line.micp'); const tx = el ? String(el.dataset.mic || '').trim().slice(0, 400) : ''; if (!tx) return;
+  MM.cut = (MM.cut || 0) + 1;    /* 文字にしている最中の確定の文があれば、それは捨てる */
+  MM.on = false; clearInterval(MM.timer); MM.timer = null; MM.bufs = []; MM.n = 0;
+  try { micLiveClose(); } catch (e) {} micLiveShow(''); toolsBtn();
+  if (micOdai()) { selfLine(tx, '🎤 ', '自分の声（マイク・お題・途中の文を送った）', true); return; }    /* 「お題」にチェックがある時は、お題として送る */
+  const now = new Date(), ts = hhmmss(now);    /* チェックが無い時: 行を足して、ふつうの問いとして送る（お題の注記は付けない） */
+  A.recent.push('[' + ts + '] ' + tx); if (A.recent.length > 40) A.recent.shift();
+  A.lines.push({ kind:'seg', t: now, text: tx, level: 0 }); scheduleLogSave();
+  try { wantLog('自分の声（マイク・途中の文を送った）', tx); } catch (e) {}
+  const tr = $('transcript'); const p = document.createElement('p'); p.className = 'line manual'; p.dataset.text = tx; p.dataset.ts = ts;
+  p.innerHTML = '<span class="ts">' + ts + '</span><span class="tx"></span>'; p.querySelector('.tx').textContent = '🎤 ' + tx; tr.appendChild(p); trAdded(1);
+  setStatus('質問として送った: ' + tx.slice(0, 40));
+  forceAsk(tx, ts, undefined, '🎤 ');
 }
 function micLiveOpen(){    /* 🎤 を押した時: リアルタイムの文字起こしにつなぐ */
   micLiveClose();
@@ -828,6 +844,7 @@ function micTempAudio(ev){
 async function micTempOff(){
   if (!MM.on) return; MM.on = false; clearInterval(MM.timer); MM.timer = null;
   try { micLiveClose(); } catch (e) {}
+  const cut0 = MM.cut || 0;    /* この後で、途中の文の行が押されたかを見るための印 */
   const bufs = MM.bufs, n = MM.n, peak = MM.peak, rate = A.ctx ? A.ctx.sampleRate : 48000; MM.bufs = []; MM.n = 0; toolsBtn();
   if (n < rate * 0.4 || peak < 0.004) { micLiveShow(''); setStatus('自分の声が入らなかった（マイクの音が小さいか、短すぎる）'); return; }
   const raw = new Float32Array(n); let o = 0; for (const b of bufs) { raw.set(b, o); o += b.length; }
@@ -835,6 +852,7 @@ async function micTempOff(){
   for (let i = 0; i < y.length; i++) { const v = y[i] * g; y[i] = v > 1 ? 1 : v < -1 ? -1 : v; }
   setStatus('自分の声を文字にしている…');
   let tx = ''; try { tx = await micTempAsr(y); } catch (e) { micLiveShow(''); setStatus('自分の声の文字起こしに失敗: ' + e.message); return; }
+  if ((MM.cut || 0) !== cut0) return;    /* 文字にしている間に、途中の文の行が押された＝もう送ってあるので、確定の文は足さない */
   micLiveShow('');    /* 途中の文の行は、確定の文と入れ替える */
   if (!tx) { setStatus('自分の声を文字にできなかった。もう一度 🎤 を押して話す'); return; }
   if (micOdai()) selfLine(tx, '🎤 ', '自分の声（マイク・お題）', true);    /* 🎤 の右の「お題」にチェックがある時 */
