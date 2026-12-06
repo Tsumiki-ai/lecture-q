@@ -87,6 +87,7 @@ main{flex:1;display:grid;grid-template-columns:minmax(0,3fr) minmax(300px,2fr);g
 .ans .thinking{color:var(--muted);font-size:14px}
 /* Gemini の枠（懇談・面接で、設定の「Gemini への指示」が書いてある時だけ出る）。回答候補（Claude）の下に置き、Gemini の答えを並べる。箱の左の線は青 */
 #gPane{flex:.8 1 0} #gPane[hidden]{display:none} #glog{position:relative}
+#gPane h2{display:flex;align-items:center} #gPop{margin-left:auto;font-size:11px;line-height:1.2;padding:3px 8px;letter-spacing:0;text-transform:none}    /* 見出しの右の「別の窓に出す」 */
 .gans{margin:0 0 12px;padding:8px 12px;background:var(--panel2);border-radius:8px;border-left:3px solid var(--accent)}
 .gans p{margin:0 0 4px;font-size:15px}
 .gans .q{font-size:12px;color:var(--q);margin:0 0 4px}
@@ -206,7 +207,7 @@ body.quiet .qitem.weak{color:var(--muted)}
       <button id="alogNew" type="button" hidden>↓ 新しい回答</button>
     </div>
     <div class="pane" id="gPane" aria-label="Gemini の答え" hidden>
-      <h2>Gemini</h2>
+      <h2>Gemini<button type="button" id="gPop" title="Gemini の答えを、別の窓に出す。その窓を閉じると、ここに戻る">別の窓に出す</button></h2>
       <div id="glog" class="scroll"></div>
     </div>
     <div class="pane foldable" id="cPane" aria-label="AIに送る文">
@@ -1492,23 +1493,49 @@ function claudeThinking(){ return cfg.llm === 'sonnet' ? { type:'between_tools' 
    自分で押した問い（指名）は、すぐ箱を出して、答えが届いた所で書く。自動で拾った発言は、Claude の判定が「質問」と分かった所で出し、「質問ではない」の時は出さない。Claude が失敗した時は出す。
    Gemini が混んでいる時（429）は、やり直さずにあきらめる。聞き取り・質問の判定には触らない。 */
 const GS = {};
+/* Gemini の答えを、別の窓に出す（枠の見出しの「別の窓に出す」）。小さい窓を開いて、そこに箱を並べる。開いている間、元の枠は隠す（回答候補が広くなる）。
+   その窓を閉じると、元の枠に戻る。どちらの時も、箱はログ（A.lines）から作り直す。頁を閉じる・読み直す時は、窓も閉じる。 */
+const GW = { win:null, iv:null };
+function gemPopOn(){ try { return !!(GW.win && !GW.win.closed && GW.win.document.getElementById('glog')); } catch (e) { return false; } }
+function gemLog(){ return gemPopOn() ? GW.win.document.getElementById('glog') : $('glog'); }    // 今、Gemini の答えを出す先（別の窓が開いていれば、そちら）
+function gemRebuild(){    // 今の出し先を、ログにある Gemini の答えで作り直す
+  const el = gemLog(); el.innerHTML = '';
+  for (const l of A.lines) { if (l.kind === 'answer' && l.by === 'Gemini') { try { gemRestore(l); } catch (e) {} } }
+  el.scrollTop = el.scrollHeight;
+}
+function gemPop(){
+  if (gemPopOn()) { try { GW.win.focus(); } catch (e) {} return; }
+  let w = null; try { w = window.open('', 'lq_gemini', 'popup=yes,width=560,height=820'); } catch (e) {}
+  if (!w) { setStatus('別の窓を開けなかった（アドレス欄の右の印から、このページのポップアップを許可する）'); return; }
+  const d = w.document; d.open(); d.write('<!doctype html><html lang="ja"><head><meta charset="utf-8"><title>Gemini の答え（講義アシスト）</title></head><body><div id="glog" class="scroll"></div></body></html>'); d.close();
+  for (const st of document.querySelectorAll('style')) { const s = d.createElement('style'); s.textContent = st.textContent; d.head.appendChild(s); }    // 見た目（色・字の大きさ）は、元の頁と同じ物を使う
+  const th = document.documentElement.getAttribute('data-theme'); if (th) d.documentElement.setAttribute('data-theme', th);
+  GW.win = w; $('glog').innerHTML = ''; gemRebuild();
+  clearInterval(GW.iv); GW.iv = setInterval(() => { if (!gemPopOn()) gemPopBack(); }, 400);
+  gemPaneApply(); setStatus('Gemini の答えを、別の窓に出した（その窓を閉じると、元の枠に戻る）');
+}
+function gemPopBack(){    // 別の窓が閉じられた: 元の枠に戻して、ログから作り直す
+  clearInterval(GW.iv); GW.iv = null; GW.win = null; gemPaneApply(); gemRebuild();
+}
+$('gPop').addEventListener('click', gemPop);
+window.addEventListener('pagehide', () => { try { if (GW.win && !GW.win.closed) GW.win.close(); } catch (e) {} });
 function gemPrompt(){ return String(cfg.gprompt || '').trim(); }
 function gemSideOn(){ return isKondan() && (cfg.llm === 'sonnet' || cfg.llm === 'claude') && !!gemPrompt() && !!gkeyNow(); }
-function gemPaneApply(){ const el = document.getElementById('gPane'); if (el) el.hidden = !gemSideOn(); }    // 枠は、Gemini が答える時だけ出す
+function gemPaneApply(){ const el = document.getElementById('gPane'); if (el) el.hidden = !gemSideOn() || gemPopOn(); }    // 枠は、Gemini が答える時だけ出す（別の窓に出している間は隠す）
 function gemNo(text){ return /^(判定\s*[:：]\s*)?質問ではない/.test(String(text || '')); }
-function gemFollow(){ const el = $('glog'); const d = el.lastElementChild; return !d || (d.offsetTop >= el.scrollTop - 8 && d.offsetTop < el.scrollTop + el.clientHeight); }    // 一番新しい箱の頭が見えているか（見えている時だけ、新しい答えについて行く。上を読み返している時は動かさない）
-function gemSee(d){ $('glog').scrollTop = Math.max(0, d.offsetTop - 6); }    // その箱の頭（問いと答えの出だし）が、枠の上の端に来るように動かす
+function gemFollow(){ const el = gemLog(); const d = el.lastElementChild; return !d || (d.offsetTop >= el.scrollTop - 8 && d.offsetTop < el.scrollTop + el.clientHeight); }    // 一番新しい箱の頭が見えているか（見えている時だけ、新しい答えについて行く。上を読み返している時は動かさない）
+function gemSee(d){ const el = d.parentNode; if (el) el.scrollTop = Math.max(0, d.offsetTop - 6); }    // その箱の頭（問いと答えの出だし）が、枠の上の端に来るように動かす
 function gemBox(q, thinking){    // Gemini の枠に、1つ分の箱を足す
-  const el = $('glog'); const fol = gemFollow(); const d = document.createElement('div'); d.className = 'gans';
-  const p = document.createElement('p'); p.className = 'q'; p.textContent = 'Q: ' + q; d.appendChild(p);
-  if (thinking) { const th = document.createElement('p'); th.className = 'thinking'; th.textContent = '考え中…'; d.appendChild(th); }
+  const el = gemLog(); const doc = el.ownerDocument; const fol = gemFollow(); const d = doc.createElement('div'); d.className = 'gans';    // 箱は、出し先の窓の文書で作る
+  const p = doc.createElement('p'); p.className = 'q'; p.textContent = 'Q: ' + q; d.appendChild(p);
+  if (thinking) { const th = doc.createElement('p'); th.className = 'thinking'; th.textContent = '考え中…'; d.appendChild(th); }
   el.appendChild(d); if (fol || thinking) { d.dataset.fol = '1'; gemSee(d); }
   return d;
 }
 function gemLines(d, text){    // 答えの文を、行ごとに箱へ足す。見出し語が無い文は、そのまま答えとして出す（強調の記号 ** と、行頭の # や * は外す）
   for (const ln of String(text || '').split('\n')) {
     const s = ln.replace(/\*\*/g, '').replace(/^\s*#+\s*/, '').replace(/^\s*[*\-]\s+/, '・').trim(); if (!s || /^判定\s*[:：]/.test(s)) continue;
-    const p = document.createElement('p'); p.className = /^(根拠|補足)\s*[:：]|^\[失敗/.test(s) ? 'gn' : s.startsWith('つなぎ') ? 'gtie' : 'ga'; p.textContent = s; d.appendChild(p);
+    const p = d.ownerDocument.createElement('p'); p.className = /^(根拠|補足)\s*[:：]|^\[失敗/.test(s) ? 'gn' : s.startsWith('つなぎ') ? 'gtie' : 'ga'; p.textContent = s; d.appendChild(p);
   }
 }
 async function gemSide(qid, q, head, prev, force){    // head＝Claude に渡すのと同じ、ここまでの文字起こし。prev＝同じく、直前に画面に出した答え（無ければ空）。force＝自分で押した問い
@@ -1535,14 +1562,16 @@ function gemShow(qid, fin){    // 届いた Gemini の答えを、枠に出す�
     if (/質問ではない/.test(judge) || (!g.err && gemNo(g.text))) { clearTimeout(g.timer); delete GS[qid]; return; }    // 質問ではない発言には、出さない
   }
   clearTimeout(g.timer); delete GS[qid];
-  const d = (g.el && g.el.isConnected) ? g.el : gemBox(g.q, false);
+  const live = !!(g.el && g.el.isConnected && g.el.parentNode === gemLog());    // 「考え中」の箱が、今の出し先に残っているか（途中で別の窓に出した・戻した時は、残っていない）
+  if (g.el && !live) { try { g.el.remove(); } catch (e) {} }
+  const d = live ? g.el : gemBox(g.q, false);
   const th = d.querySelector('.thinking'); if (th) th.remove();
   d.querySelector('.q').textContent = 'Q: ' + g.q + '　（' + g.sec + '秒）';
-  if (g.err) { const p = document.createElement('p'); p.className = 'gn'; p.textContent = 'Gemini の答えは取れなかった: ' + g.err; d.appendChild(p); }
-  else if (gemNo(g.text)) { const p = document.createElement('p'); p.className = 'gn'; p.textContent = '質問ではない、と判定'; d.appendChild(p); }
+  if (g.err) { const p = d.ownerDocument.createElement('p'); p.className = 'gn'; p.textContent = 'Gemini の答えは取れなかった: ' + g.err; d.appendChild(p); }
+  else if (gemNo(g.text)) { const p = d.ownerDocument.createElement('p'); p.className = 'gn'; p.textContent = '質問ではない、と判定'; d.appendChild(p); }
   else gemLines(d, g.text);
   A.lines.push({ kind:'answer', q: g.q, answer: g.err ? '[失敗: ' + g.err + ']' : g.text, sec: g.sec, by:'Gemini' }); scheduleLogSave();
-  if (d.dataset.fol === '1') { const el = $('glog'); if (d.offsetTop >= el.scrollTop - 8 && d.offsetTop < el.scrollTop + el.clientHeight) gemSee(d); }    // 見えている箱は、答えが入った所で、頭を枠の上の端に合わせ直す（答えの出だしが読めるように）
+  if (d.dataset.fol === '1') { const el = d.parentNode; if (el && d.offsetTop >= el.scrollTop - 8 && d.offsetTop < el.scrollTop + el.clientHeight) gemSee(d); }    // 見えている箱は、答えが入った所で、頭を枠の上の端に合わせ直す（答えの出だしが読めるように）
 }
 function gemRestore(l){    // 保存してあったログから、Gemini の答えを枠に戻す
   const d = gemBox(l.q || '', false); d.querySelector('.q').textContent = 'Q: ' + (l.q || '') + '　（' + l.sec + '秒）'; gemLines(d, l.answer);
@@ -1890,7 +1919,7 @@ function hhmmss(d){ return d.toTimeString().slice(0, 8); }
 function logText(){ return A.lines.map(l => l.kind === 'answer' ? ('    [回答候補' + (l.by ? '（' + l.by + '）' : '') + ' ' + l.sec + '秒' + (l.first ? '・出始め ' + l.first + '秒' : '') + ']\n' + l.answer.split('\n').map(s => '    ' + s).join('\n')) : l.kind === 'manual' ? ('    [手動で質問] ' + l.text) : l.kind === 'want' ? ('    [' + l.tag + (l.t instanceof Date ? ' ' + hhmmss(l.t) : '') + '] ' + l.text) : ('[' + hhmmss(l.t) + '] ' + ({2:'[質問] ',1:'[質問?] ',0:''})[l.level] + l.text)).join('\n'); }
 $('btnSave').addEventListener('click', () => { const blob = new Blob([logText()], { type:'text/plain' }); const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = fileStem(cfg.course, (A.lines.find(l => l.t instanceof Date) || {}).t || new Date()) + '.txt'; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000); });
 $('btnCopy').addEventListener('click', async () => { try { await navigator.clipboard.writeText(logText()); setStatus('ログをコピーした'); } catch (e) { setStatus('コピーできなかった。ログ保存を使う'); } });
-$('btnClear').addEventListener('click', () => { if (!confirm('画面のログ、自動保存したログ、残している録音を全部消す？')) return; $('transcript').innerHTML = ''; $('qlog').innerHTML = ''; $('alog').innerHTML = ''; $('glog').innerHTML = ''; AV.unseen = 0; alogBadge(); trReset(); A.lines = []; A.recent = []; A.nq = 0; $('count').textContent = '質問 0 件'; try { wantReset(); } catch (e) {} try { localStorage.removeItem(LOG_KEY); } catch (e) {} recClear().then(() => { $('btnRec').hidden = true; }).catch(() => {}); });
+$('btnClear').addEventListener('click', () => { if (!confirm('画面のログ、自動保存したログ、残している録音を全部消す？')) return; $('transcript').innerHTML = ''; $('qlog').innerHTML = ''; $('alog').innerHTML = ''; $('glog').innerHTML = ''; try { gemLog().innerHTML = ''; } catch (e) {} AV.unseen = 0; alogBadge(); trReset(); A.lines = []; A.recent = []; A.nq = 0; $('count').textContent = '質問 0 件'; try { wantReset(); } catch (e) {} try { localStorage.removeItem(LOG_KEY); } catch (e) {} recClear().then(() => { $('btnRec').hidden = true; }).catch(() => {}); });
 
 /* ---------------- 別の端末から読めるようにする（秘密のgistへ送る） ----------------
    設定にGitHubトークン（gist権限のみ）を入れると、ログが変わるたび（10秒に1回まで）と停止時・画面が隠れた時に、
