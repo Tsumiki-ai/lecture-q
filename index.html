@@ -39,7 +39,7 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 button.primary{background:var(--accent);color:#00131c;border-color:transparent;font-weight:600}
 button.stop{background:#c62828;color:#fff;border-color:transparent;font-weight:600}
 header button.ic{padding:8px 9px;line-height:1.2;font-variant-numeric:tabular-nums;white-space:nowrap}
-header.tools #status{flex-basis:72px}
+header.tools #status{flex-basis:12px}
 #scr{position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.88);display:flex;align-items:center;justify-content:center;touch-action:none}
 #scr[hidden]{display:none}
 #scrCv{display:block;cursor:crosshair;touch-action:none}
@@ -125,6 +125,12 @@ body.quiet .line.q1 .tx{border-bottom-style:dotted}
 body.quiet .qitem{color:var(--fg)}
 body.quiet .qitem.weak{color:var(--muted)}
 .line.partial .tx{opacity:.55}
+.line.micp .tx{opacity:.55}    /* 🎤 で拾っている途中の文（薄い行） */
+.line.mic .tx::before{content:"🎤 "}    /* 🎤 で拾って、ふつうの文字起こしとして足した行の印 */
+/* 🎤 用のチェック「お題」（上の段・🎤 の右。🎤 のボタンが出ている間だけ出す） */
+#micOdaiBox{display:flex;flex-direction:row;align-items:center;gap:4px;font-size:12px;color:var(--muted);white-space:nowrap;cursor:pointer;-webkit-user-select:none;user-select:none}
+#micOdaiBox[hidden]{display:none}
+#micOdaiBox input{margin:0;width:15px;height:15px}
 /* 回答候補: 見えていない新しい回答がある時の知らせ */
 #aPane{position:relative} #alog{position:relative}
 #alogNew{position:absolute;right:12px;bottom:10px;font-size:13px;padding:6px 10px;background:var(--accent);color:#00131c;border-color:transparent;font-weight:600;box-shadow:0 2px 8px rgba(0,0,0,.4)}
@@ -172,7 +178,8 @@ body.quiet .qitem.weak{color:var(--muted)}
   <div id="status">設定（右下の歯車）でキーと科目を入れてから開始</div>
   <button id="btnNotesReload" hidden title="つないである資料のファイルを読み直す（Edge が、読んでいいかを聞く）">📄 資料を読み直す</button>
   <button id="btnScr" class="ic" hidden title="画面の問いを読む: 共有している画面の一部をドラッグで囲んで「送る」を押すと、そこに書いてある問いを AI に送る" aria-label="画面の問いを読む">✂</button>
-  <button id="btnMicTemp" class="ic" hidden title="自分の声を拾う: 押してから、問いを読み上げる。話し終わると、その文を AI に送る" aria-label="自分の声を拾う">🎤</button>
+  <button id="btnMicTemp" class="ic" hidden title="自分の声を拾う: 押してから話す。話し終わると、その文を、ふつうの文字起こしとして足す（右の「お題」にチェックがある時は、お題として AI に送る）" aria-label="自分の声を拾う">🎤</button>
+  <label id="micOdaiBox" hidden title="チェックを入れると、🎤 で拾った声を、お題として AI に送る（立場を決めて意見を述べる形の答えになる）。外すと、ふつうの文字起こしとして足す"><input type="checkbox" id="micOdai"> お題</label>
   <button id="btnStart" class="primary">開始</button>
 </header>
 <div id="warnBar" hidden role="alert"><span id="warnText"></span><button type="button" id="warnClose">閉じる</button></div>
@@ -644,6 +651,7 @@ function toolsBtn(){    /* 2つのボタンを、PCの音を聞き取ってい�
   const on = !!(A.running && A.srcKind === 'pc');
   const s = $('btnScr'); if (s) s.hidden = !(on && SC.track && SC.track.readyState === 'live');
   const b = $('btnMicTemp'); if (b) { b.hidden = !on; b.className = MM.on ? 'ic stop' : 'ic'; b.textContent = MM.on ? '🎤 ' + Math.max(0, Math.ceil(MM_MAX - (Date.now() - MM.t0) / 1000)) : (MM.opening ? '🎤…' : '🎤'); }
+  const mo = $('micOdaiBox'); if (mo) mo.hidden = !on;    /* 🎤 用のチェック「お題」も、🎤 のボタンと一緒に出す */
   const h = document.querySelector('header'); if (h) h.classList.toggle('tools', on);
 }
 function toolsClose(){ micTempClose(); scrDrop(); toolsBtn(); }    /* 停止の時 */
@@ -733,6 +741,51 @@ async function scrSend(s){    /* 囲んだ所だけを切り取って、文字�
    マイクは、最初に押した時に取って、停止を押すまで持っておく（2回目から、押してすぐ拾えるように）。 */
 const MM = { on:false, opening:false, stream:null, src:null, proc:null, sink:null, bufs:[], n:0, t0:0, timer:null, speech:0, quiet:0, started:false, peak:0 };
 const MM_MAX = 20;    /* 1回に拾う長さの上限（秒） */
+/* 🎤 で拾った声の扱い（2026-12-06）:
+   上の段の 🎤 の右の「お題」にチェックが入っている時は、お題として AI に送る（selfLine・✂ の「お題として送る」と同じ注記）。
+   チェックが外れている時は、ふつうの文字起こしとして足す（micPlain＝相手の方の声と同じ handleSegment に渡す。指名はしない。行の頭に 🎤 の印を付ける）。
+   拾っている間は、話している途中の文を薄い行（.line.micp）で出す。ふだんの途中の文（LV・.line.partial）とは別の接続・別の行にして、相手の方の声の流れには混ぜない。
+   設定の「話している途中から文字を出す」が「出す」の時だけつなぐ。つながらない時は、何も出さない（確定の文は、今までどおり、止まった後に出る）。 */
+const ML = { ws:null, gen:0, ready:false, q:[], rs:null };
+function micOdai(){ const c = document.getElementById('micOdai'); return !!(c && c.checked); }
+function micLiveShow(text){    /* 途中の文を出す（空を渡すと消す） */
+  const tr = $('transcript'); let el = tr.querySelector('.line.micp');
+  if (!text) { if (el) el.remove(); return; }
+  if (!el) { el = document.createElement('p'); el.className = 'line micp'; el.innerHTML = '<span class="ts"></span><span class="tx"></span>'; tr.appendChild(el); }
+  el.querySelector('.ts').textContent = hhmmss(new Date()); el.querySelector('.tx').textContent = '🎤 ' + text; trAdded(0);
+}
+function micLiveOpen(){    /* 🎤 を押した時: リアルタイムの文字起こしにつなぐ */
+  micLiveClose();
+  if (cfg.live === 'no' || isRt() || !/^gemini/.test(cfg.asrModel) || !gkeyNow()) return;
+  const gen = ++ML.gen; let ws; try { ws = new WebSocket(LIVE_URL + '?key=' + encodeURIComponent(gkeyNow())); } catch (e) { return; }
+  ws.binaryType = 'arraybuffer'; ML.ws = ws; ML.ready = false; ML.q = []; ML.rs = makeResampler(A.ctx ? A.ctx.sampleRate : 48000, SR);
+  const put = (o) => { try { ws.send(JSON.stringify(o)); } catch (e) {} };
+  ws.onopen = () => { if (gen !== ML.gen) return; put({ setup:{ model:'models/gemini-3.5-transcribe-live', generationConfig:{ responseModalities:['TEXT'] }, inputAudioTranscription:{ languageCodes:['ja-JP'] }, realtimeInputConfig:{ automaticActivityDetection:{ disabled:true } } } }); };
+  ws.onmessage = (ev) => {
+    if (gen !== ML.gen) return; let m; try { m = JSON.parse(typeof ev.data === 'string' ? ev.data : new TextDecoder().decode(ev.data)); } catch (e) { return; }
+    if (m.setupComplete) { ML.ready = true; put({ realtimeInput:{ activityStart:{} } }); for (const b of ML.q) put({ realtimeInput:{ audio:{ data: livePcm(b), mimeType:'audio/pcm;rate=16000' } } }); ML.q = []; return; }
+    const sc = m.serverContent; if (!sc || !MM.on) return; const x = sc.interimInputTranscription || sc.inputTranscription;
+    if (x && typeof x.text === 'string') { const s = x.text.replace(/ +/g, (mm, off, str) => (/[A-Za-z0-9]/.test(str[off - 1] || '') && /[A-Za-z0-9]/.test(str[off + mm.length] || '')) ? ' ' : '').trim(); if (s) micLiveShow(s); }
+  };
+  ws.onclose = () => { if (gen === ML.gen) { ML.ws = null; ML.ready = false; } };
+}
+function micLiveAudio(c){    /* マイクの音（1かたまり）を 16kHz に直して流す。つながる前の分は、ためておく */
+  if (!ML.ws || !ML.rs) return; const y = ML.rs(c); if (!y.length) return;
+  if (ML.ready && ML.ws.readyState === 1) { try { ML.ws.send(JSON.stringify({ realtimeInput:{ audio:{ data: livePcm(y), mimeType:'audio/pcm;rate=16000' } } })); } catch (e) {} }
+  else if (ML.q.length < 300) ML.q.push(y);
+}
+function micLiveClose(){    /* つなぎを切る（出ている途中の文は、そのまま残す。確定の文が出る所で消す） */
+  ML.gen++;
+  try { if (ML.ws) { if (ML.ready && ML.ws.readyState === 1) ML.ws.send(JSON.stringify({ realtimeInput:{ activityEnd:{} } })); ML.ws.close(1000); } } catch (e) {}
+  ML.ws = null; ML.ready = false; ML.q = []; ML.rs = null;
+}
+function micPlain(tx, sec){    /* 拾った声を、ふつうの文字起こしとして足す（相手の方の声と同じ流れ。指名はしない） */
+  try { wantLog('自分の声（マイク・文字起こし）', tx); } catch (e) {}    /* ログで、相手の方の発言と見分けられるようにする（画面には出ない） */
+  handleSegment(tx, 0, 0, sec);
+  const ls = $('transcript').querySelectorAll('.line');
+  for (let i = ls.length - 1; i >= 0 && i >= ls.length - 4; i--) { if (ls[i].dataset.text === tx && !ls[i].classList.contains('partial') && !ls[i].classList.contains('micp')) { ls[i].classList.add('mic'); break; } }
+  setStatus('自分の声を、文字起こしに足した: ' + tx.slice(0, 40));
+}
 /* 🎤 の音は、ふだんの文字起こしとは別の頼み方で文字にする。ふだんの頼み方（懇談の録音の一部）のままだと、短い問いを読み上げた時に、
    問いの答えのような文を作ってしまう事があった（2026-12-03 の試験）。ふだんの文字起こし（transcribe・asrPrompt）は変えない。 */
 const MIC_PROMPT = ['この音声は、1人の人が、紙や画面に書いてある問いやお題を、そのまま読み上げた物（数秒〜20秒）です。聞こえた言葉を、言ったとおりに文字にしてください。', '- 問いに答えない。意見・説明・続きの文を足さない。聞こえた言葉だけを書く。', '- 言い換え・要約はしない。聞き取れない所は飛ばし、推測で埋めない。', '- 疑問の文の終わりには「？」を付ける。出力は、文字起こしの文だけ。', '- 言葉が無い時は「[無音]」とだけ書く。'].join(String.fromCharCode(10));    /* NL は、この後ろの行で作られるので、ここでは使わない */
@@ -758,12 +811,14 @@ async function micTempOn(){
   } catch (e) { micTempClose(); toolsBtn(); setStatus('マイクが使えない: ' + (e.name || e.message) + '。アドレス欄の左の印から、このページのマイクを許可する'); return; }
   MM.opening = false;
   MM.bufs = []; MM.n = 0; MM.speech = 0; MM.quiet = 0; MM.started = false; MM.peak = 0; MM.t0 = Date.now(); MM.on = true;
+  try { micLiveOpen(); } catch (e) {}    /* 話している途中の文（薄い行）のために、リアルタイムの文字起こしにつなぐ */
   clearInterval(MM.timer); MM.timer = setInterval(() => { if (!MM.on) return; if (Date.now() - MM.t0 >= MM_MAX * 1000) micTempOff(); else toolsBtn(); }, 500);
-  toolsBtn(); setStatus('自分の声を拾っている。問いを読み上げる（話し終わると自動で送る・もう一度押してもすぐ送る）');
+  toolsBtn(); setStatus(micOdai() ? '自分の声を拾っている。お題を読み上げる（話し終わると、お題として AI に送る・もう一度押してもすぐ送る）' : '自分の声を拾っている（話し終わると、ふつうの文字起こしとして足す・もう一度押してもすぐ止まる）');
 }
 function micTempAudio(ev){
   if (!MM.on) return;
   const x = ev.inputBuffer.getChannelData(0); const c = new Float32Array(x.length); c.set(x); MM.bufs.push(c); MM.n += c.length;
+  try { micLiveAudio(c); } catch (e) {}
   let s = 0, pk = 0; for (let i = 0; i < c.length; i++) { const a = c[i] < 0 ? -c[i] : c[i]; s += a * a; if (a > pk) pk = a; }
   const rms = Math.sqrt(s / c.length), sec = c.length / ev.inputBuffer.sampleRate; if (pk > MM.peak) MM.peak = pk;
   if (rms > 0.02) { MM.speech += sec; MM.quiet = 0; if (MM.speech >= 0.25) MM.started = true; } else if (rms < 0.008) MM.quiet += sec; else MM.quiet = 0;
@@ -771,23 +826,29 @@ function micTempAudio(ev){
 }
 async function micTempOff(){
   if (!MM.on) return; MM.on = false; clearInterval(MM.timer); MM.timer = null;
+  try { micLiveClose(); } catch (e) {}
   const bufs = MM.bufs, n = MM.n, peak = MM.peak, rate = A.ctx ? A.ctx.sampleRate : 48000; MM.bufs = []; MM.n = 0; toolsBtn();
-  if (n < rate * 0.4 || peak < 0.004) { setStatus('自分の声が入らなかった（マイクの音が小さいか、短すぎる）'); return; }
+  if (n < rate * 0.4 || peak < 0.004) { micLiveShow(''); setStatus('自分の声が入らなかった（マイクの音が小さいか、短すぎる）'); return; }
   const raw = new Float32Array(n); let o = 0; for (const b of bufs) { raw.set(b, o); o += b.length; }
   const y = makeResampler(rate, SR)(raw); const g = Math.min(40, 0.6 / peak);    /* 一番大きい所が 0.6 になるようにそろえる（上げるのは40倍まで） */
   for (let i = 0; i < y.length; i++) { const v = y[i] * g; y[i] = v > 1 ? 1 : v < -1 ? -1 : v; }
   setStatus('自分の声を文字にしている…');
-  let tx = ''; try { tx = await micTempAsr(y); } catch (e) { setStatus('自分の声の文字起こしに失敗: ' + e.message); return; }
+  let tx = ''; try { tx = await micTempAsr(y); } catch (e) { micLiveShow(''); setStatus('自分の声の文字起こしに失敗: ' + e.message); return; }
+  micLiveShow('');    /* 途中の文の行は、確定の文と入れ替える */
   if (!tx) { setStatus('自分の声を文字にできなかった。もう一度 🎤 を押して話す'); return; }
-  selfLine(tx, '🎤 ', '自分の声（マイク）');
+  if (micOdai()) selfLine(tx, '🎤 ', '自分の声（マイク・お題）', true);    /* 🎤 の右の「お題」にチェックがある時 */
+  else micPlain(tx, y.length / SR);    /* チェックが無い時は、ふつうの文字起こしとして足す */
 }
 function micTempClose(){    /* マイクを放して、元の状態に戻す（停止の時・マイクが取れなかった時） */
   MM.on = false; MM.opening = false; clearInterval(MM.timer); MM.timer = null; MM.bufs = []; MM.n = 0;
+  try { micLiveClose(); micLiveShow(''); } catch (e) {}
   try { if (MM.proc) MM.proc.onaudioprocess = null; MM.src && MM.src.disconnect(); MM.proc && MM.proc.disconnect(); MM.sink && MM.sink.disconnect(); } catch (e) {}
   try { MM.stream && MM.stream.getTracks().forEach(t => t.stop()); } catch (e) {}
   MM.stream = null; MM.src = null; MM.proc = null; MM.sink = null;
 }
 $('btnMicTemp').addEventListener('click', () => { if (MM.on) micTempOff(); else micTempOn(); });
+try { $('micOdai').checked = localStorage.getItem('lq_mic_odai') === '1'; } catch (e) {}    /* 🎤 用のチェック「お題」は、この端末に覚えておく（✂ の枠のチェックとは別） */
+$('micOdai').addEventListener('change', () => { try { localStorage.setItem('lq_mic_odai', $('micOdai').checked ? '1' : '0'); } catch (e) {} });
 function micConstraints(){ const raw = cfg.rawMic !== 'auto'; return { audio: raw ? { echoCancellation:false, noiseSuppression:false, autoGainControl:false } : true }; }
 function wireAudio(){
   try { A.proc && A.proc.disconnect(); A.src && A.src.disconnect(); A.gain && A.gain.disconnect(); } catch (e) {}
