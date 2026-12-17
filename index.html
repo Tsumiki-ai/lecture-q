@@ -1475,9 +1475,160 @@ function recStart(){
   try { R.rec.start(30000); } catch (e) { setStatus('録音を開始できない: ' + e.message); R.rec = null; }
 }
 function recStop(){ try { if (R.rec && R.rec.state !== 'inactive') R.rec.stop(); } catch (e) {} R.rec = null; }
+/* 録音の書き出しで、MP4 を普通の m4a に組み直す（2026-12-18）。
+   iPad の Safari の録音は「頭（ftyp と moov）つきの断片 MP4」で、切れ端ごとに頭が付いてくる
+   （12/12 の実物＝最初の0.4秒と、止めた時の残り全部の2つ。どちらにも頭があり、頭に書いてある長さは0）。
+   そのまま継ぎ足すと頭が2つになり、iPad のファイルアプリで再生できない（PC の ffmpeg は読める）。
+   保存の時に、断片（moof）から音の位置・大きさ・長さを読み、頭1つで表を moov に全部持つ普通の m4a に組み直す
+   （ffmpeg -c copy -movflags +faststart と同じ形）。音のデータは作り直さない。頭が2つ以上ある時は、全部の音を順につなぐ。
+   最後の箱が途中で切れている時（録音の途中でページが閉じた時など）は、そこを外して残りを使う。
+   断片でない普通の MP4 や、組み直せない形の時は null を返す（呼ぶ側で今までどおり継ぎ足す）。 */
+async function mp4Flatten(blobs){
+  const src = new Blob(blobs), N = src.size;
+  const rd = async (a, b) => new Uint8Array(await src.slice(a, b).arrayBuffer());
+  const u32 = (u, i) => ((u[i] << 24) | (u[i + 1] << 16) | (u[i + 2] << 8) | u[i + 3]) >>> 0;
+  const u64 = (u, i) => u32(u, i) * 4294967296 + u32(u, i + 4);
+  const cc = (u, i) => String.fromCharCode(u[i], u[i + 1], u[i + 2], u[i + 3]);
+  const kids = (u, off, end) => { const out = []; while (off + 8 <= end) { let s = u32(u, off), h = 8; if (s === 1) { s = u64(u, off + 8); h = 16; } else if (s === 0) s = end - off; if (s < h || off + s > end) break; out.push({ off, size: s, hdr: h, t: cc(u, off + 4) }); off += s; } return out; };
+  const find = (u, off, end, path) => { for (const b of kids(u, off, end)) if (b.t === path[0]) return path.length === 1 ? b : find(u, b.off + b.hdr, b.off + b.size, path.slice(1)); return null; };
+  // 上の段の箱
+  const top = []; let pos = 0, cut = false;
+  while (pos + 8 <= N) {
+    const h = await rd(pos, Math.min(pos + 16, N));
+    let size = u32(h, 0), hdr = 8; const t = cc(h, 4);
+    if (size === 1) { if (h.length < 16) { cut = true; break; } size = u64(h, 8); hdr = 16; } else if (size === 0) size = N - pos;
+    if (size < hdr) throw new Error('箱の長さがおかしい（' + t + '）');
+    if (pos + size > N) { cut = true; break; }
+    top.push({ pos, size, hdr, t }); pos += size;
+  }
+  if (pos < N && !cut) cut = true;
+  if (!top.length || top[0].t !== 'ftyp' || !top.some(b => b.t === 'moof')) return null;
+  const mdats = top.filter(b => b.t === 'mdat').map(b => [b.pos + b.hdr, b.pos + b.size]);
+  const inMdat = (a, b) => mdats.some(([s, e]) => a >= s && b <= e);
+  // 頭ごと（ftyp から次の ftyp の前まで）に読む
+  let T0 = null, piece = null, pieces = 0, stop = false; const runs = [];
+  for (const b of top) {
+    if (b.t === 'ftyp') { pieces++; piece = { start: b.pos, T: null }; continue; }
+    if (!piece) continue;
+    if (b.t === 'moov') {
+      const u = await rd(b.pos, b.pos + b.size);
+      const traks = kids(u, b.hdr, b.size).filter(k => k.t === 'trak');
+      if (traks.length !== 1) throw new Error('トラックが ' + traks.length + ' 本');
+      const tb = traks[0].off + traks[0].hdr, te = traks[0].off + traks[0].size;
+      const tkhd = find(u, tb, te, ['tkhd']), mdhd = find(u, tb, te, ['mdia', 'mdhd']), hdlr = find(u, tb, te, ['mdia', 'hdlr']);
+      const stsd = find(u, tb, te, ['mdia', 'minf', 'stbl', 'stsd']), elst = find(u, tb, te, ['edts', 'elst']);
+      if (!tkhd || !mdhd || !hdlr || !stsd) throw new Error('moov の中身が足りない');
+      if (cc(u, hdlr.off + hdlr.hdr + 8) !== 'soun') throw new Error('音のトラックではない');
+      const tk = tkhd.off + tkhd.hdr, md = mdhd.off + mdhd.hdr, sd = stsd.off + stsd.hdr;
+      const T = { trackId: u32(u, tk + (u[tk] === 1 ? 20 : 12)), ts: u32(u, md + (u[md] === 1 ? 20 : 12)), lang: (u[md + (u[md] === 1 ? 32 : 20)] << 8) | u[md + (u[md] === 1 ? 33 : 21)],
+        stsd: u.slice(stsd.off, stsd.off + stsd.size), entry: cc(u, sd + 12), ch: (u[sd + 32] << 8) | u[sd + 33], rate: u32(u, sd + 40), dDur: 0, dSize: 0, skip: 0 };
+      const mvex = kids(u, b.hdr, b.size).find(k => k.t === 'mvex');
+      if (mvex) for (const k of kids(u, mvex.off + mvex.hdr, mvex.off + mvex.size)) if (k.t === 'trex' && u32(u, k.off + k.hdr + 4) === T.trackId) { T.dDur = u32(u, k.off + k.hdr + 12); T.dSize = u32(u, k.off + k.hdr + 16); }
+      if (elst) { const e = elst.off + elst.hdr; if (u32(u, e + 4) === 1) { if (u[e] === 1) { if (u32(u, e + 16) < 0x80000000) T.skip = u64(u, e + 16); } else { const mt = u32(u, e + 12); if (mt < 0x80000000) T.skip = mt; } } }
+      if (!T.ts) throw new Error('時間の目盛りが0');
+      if (!T0) T0 = T;
+      else if (T.ts !== T0.ts || T.entry !== T0.entry || T.ch !== T0.ch || T.rate !== T0.rate) throw new Error('頭ごとに音の形が違う');
+      piece.T = T; continue;
+    }
+    if (b.t !== 'moof') continue;
+    if (!piece.T) throw new Error('moov より前に moof がある');
+    const T = piece.T, u = await rd(b.pos, b.pos + b.size); let prevEnd = null;
+    for (const tf of kids(u, b.hdr, b.size)) {
+      if (tf.t !== 'traf') continue;
+      const tfhd = find(u, tf.off + tf.hdr, tf.off + tf.size, ['tfhd']); if (!tfhd) throw new Error('tfhd が無い');
+      let p = tfhd.off + tfhd.hdr; const fl = u32(u, p) & 0xFFFFFF; if (u32(u, p + 4) !== T.trackId) continue; p += 8;
+      let base = null, dDur = T.dDur, dSize = T.dSize;
+      if (fl & 0x1) { base = piece.start + u64(u, p); p += 8; }
+      if (fl & 0x2) p += 4;
+      if (fl & 0x8) { dDur = u32(u, p); p += 4; }
+      if (fl & 0x10) { dSize = u32(u, p); p += 4; }
+      if (base === null) base = (fl & 0x20000) || prevEnd === null ? b.pos : prevEnd;
+      let next = base;
+      for (const tr of kids(u, tf.off + tf.hdr, tf.off + tf.size)) {
+        if (tr.t !== 'trun') continue;
+        let q = tr.off + tr.hdr; const f2 = u32(u, q) & 0xFFFFFF, n = u32(u, q + 4); q += 8;
+        let start = next;
+        if (f2 & 0x1) { let d = u32(u, q); if (d >= 0x80000000) d -= 4294967296; start = base + d; q += 4; }
+        if (f2 & 0x4) q += 4;
+        const sizes = new Uint32Array(n), durs = new Uint32Array(n); let tot = 0;
+        for (let i = 0; i < n; i++) {
+          let du = dDur, sz = dSize;
+          if (f2 & 0x100) { du = u32(u, q); q += 4; }
+          if (f2 & 0x200) { sz = u32(u, q); q += 4; }
+          if (f2 & 0x400) q += 4;
+          if (f2 & 0x800) q += 4;
+          if (!du || !sz) throw new Error('音の長さか大きさが書いていない断片がある');
+          sizes[i] = sz; durs[i] = du; tot += sz;
+        }
+        if (n && !inMdat(start, start + tot)) { if (cut && start + tot > pos) { stop = true; break; } throw new Error('音の位置が mdat の外を指している'); }
+        if (n) runs.push({ start, sizes, durs, tot });
+        next = start + tot;
+      }
+      prevEnd = next;
+      if (stop) break;
+    }
+    if (stop) break;
+  }
+  if (!T0 || !runs.length) return null;
+  // 出力の表（チャンクは64サンプルずつ。元で続いている所は1回で写す）
+  let S = 0; for (const r of runs) S += r.sizes.length;
+  const sizesAll = new Uint32Array(S), chunkN = [], chunkLen = [], parts = []; let k = 0, D = 0; const stts = [];
+  for (const r of runs) {
+    let off = r.start;
+    for (let i = 0; i < r.sizes.length; i += 64) {
+      const m = Math.min(64, r.sizes.length - i); let len = 0;
+      for (let j = 0; j < m; j++) { const sz = r.sizes[i + j], du = r.durs[i + j]; len += sz; sizesAll[k++] = sz; D += du; const L = stts[stts.length - 1]; if (L && L[1] === du) L[0]++; else stts.push([1, du]); }
+      chunkN.push(m); chunkLen.push(len);
+      const P = parts[parts.length - 1]; if (P && P[0] + P[1] === off) P[1] += len; else parts.push([off, len]);
+      off += len;
+    }
+  }
+  let payload = 0; for (const x of chunkLen) payload += x;
+  // 箱を書く道具
+  const mk = (n) => { const b = new Uint8Array(n); return { b, dv: new DataView(b.buffer) }; };
+  const box = (t, ...ps) => { let n = 8; for (const x of ps) n += x.length; const o = mk(n); o.dv.setUint32(0, n); for (let i = 0; i < 4; i++) o.b[4 + i] = t.charCodeAt(i); let w = 8; for (const x of ps) { o.b.set(x, w); w += x.length; } return o.b; };
+  const ints = (spec) => { let n = 0; for (const x of spec) n += x[0]; const o = mk(n); let w = 0;
+    for (const [s, v] of spec) {
+      if (typeof v === 'string') { for (let i = 0; i < s; i++) o.b[w + i] = i < v.length ? v.charCodeAt(i) : 0; }
+      else if (s === 8) { o.dv.setUint32(w, Math.floor(v / 4294967296)); o.dv.setUint32(w + 4, v >>> 0); }
+      else if (s === 4) o.dv.setUint32(w, v >>> 0);
+      else if (s === 3) { o.b[w] = (v >>> 16) & 255; o.b[w + 1] = (v >>> 8) & 255; o.b[w + 2] = v & 255; }
+      else if (s === 2) o.dv.setUint16(w, v);
+      else if (s === 1) o.b[w] = v;
+      else if (v) throw new Error('書けない幅 ' + s);
+      w += s;
+    }
+    return o.b; };
+  const big = D > 0xFFFFFFFF, V = big ? 1 : 0, T8 = big ? 8 : 4, useEdit = T0.skip > 0 && T0.skip < D, Dm = useEdit ? D - T0.skip : D;
+  const matrix = [[4, 0x00010000], [4, 0], [4, 0], [4, 0], [4, 0x00010000], [4, 0], [4, 0], [4, 0], [4, 0x40000000]];
+  const isAac = T0.entry === 'mp4a';
+  const ftyp = box('ftyp', ints(isAac ? [[4, 'M4A '], [4, 0x200], [4, 'M4A '], [4, 'isom'], [4, 'iso2']] : [[4, 'isom'], [4, 0x200], [4, 'isom'], [4, 'iso2'], [4, 'mp41']]));
+  const sttsB = mk(8 + stts.length * 8); sttsB.dv.setUint32(4, stts.length); stts.forEach(([c, d], i) => { sttsB.dv.setUint32(8 + i * 8, c); sttsB.dv.setUint32(12 + i * 8, d); });
+  const stsc = []; let prevN = -1; chunkN.forEach((m, i) => { if (m !== prevN) { stsc.push([i + 1, m]); prevN = m; } });
+  const stscB = mk(8 + stsc.length * 12); stscB.dv.setUint32(4, stsc.length); stsc.forEach(([f, m], i) => { stscB.dv.setUint32(8 + i * 12, f); stscB.dv.setUint32(12 + i * 12, m); stscB.dv.setUint32(16 + i * 12, 1); });
+  const stszB = mk(12 + S * 4); stszB.dv.setUint32(8, S); for (let i = 0; i < S; i++) stszB.dv.setUint32(12 + i * 4, sizesAll[i]);
+  const moovOf = (co64, base) => {
+    const co = mk(8 + chunkLen.length * (co64 ? 8 : 4)); co.dv.setUint32(4, chunkLen.length); let o = base;
+    chunkLen.forEach((len, i) => { if (co64) { co.dv.setUint32(8 + i * 8, Math.floor(o / 4294967296)); co.dv.setUint32(12 + i * 8, o >>> 0); } else co.dv.setUint32(8 + i * 4, o); o += len; });
+    const stbl = box('stbl', T0.stsd, box('stts', sttsB.b), box('stsc', stscB.b), box('stsz', stszB.b), box(co64 ? 'co64' : 'stco', co.b));
+    const minf = box('minf', box('smhd', ints([[4, 0], [2, 0], [2, 0]])), box('dinf', box('dref', ints([[4, 0], [4, 1]]), box('url ', ints([[4, 1]])))), stbl);
+    const mdia = box('mdia', box('mdhd', ints([[1, V], [3, 0], [T8, 0], [T8, 0], [4, T0.ts], [T8, D], [2, T0.lang], [2, 0]])),
+      box('hdlr', ints([[4, 0], [4, 0], [4, 'soun'], [12, 0], [13, 'SoundHandler']])), minf);
+    const edts = useEdit ? [box('edts', box('elst', ints([[1, V], [3, 0], [4, 1], [T8, Dm], [T8, T0.skip], [2, 1], [2, 0]])))] : [];
+    const trak = box('trak', box('tkhd', ints([[1, V], [3, 3], [T8, 0], [T8, 0], [4, 1], [4, 0], [T8, Dm], [8, 0], [2, 0], [2, 0], [2, 0x0100], [2, 0], ...matrix, [4, 0], [4, 0]])), ...edts, mdia);
+    return box('moov', box('mvhd', ints([[1, V], [3, 0], [T8, 0], [T8, 0], [4, T0.ts], [T8, Dm], [4, 0x00010000], [2, 0x0100], [2, 0], [8, 0], ...matrix, [24, 0], [4, 2]])), trak);
+  };
+  const mdatHdr = payload + 8 > 0xFFFFFFFF ? ints([[4, 1], [4, 'mdat'], [8, payload + 16]]) : ints([[4, payload + 8], [4, 'mdat']]);
+  let moov = moovOf(false, 0); let co64 = ftyp.length + moov.length + mdatHdr.length + payload > 0xFFFFFFFF;
+  if (co64) moov = moovOf(true, 0);
+  moov = moovOf(co64, ftyp.length + moov.length + mdatHdr.length);
+  const blob = new Blob([ftyp, moov, mdatHdr, ...parts.map(([a, len]) => src.slice(a, a + len))], { type: 'audio/mp4' });
+  return { blob, pieces, samples: S, sec: Dm / T0.ts, cut };
+}
 async function recSave(){
   // 1回の「開始〜停止」（スリープ復帰でマイクを取り直した時もそこで区切り）が1本。本ごとに別ファイルで書き出す。
   // バイト連結すると2本目以降にファイル頭が混ざって再生できないプレイヤーがあるので、連結はしない。
+  // MP4 は mp4Flatten で普通の m4a に組み直す（iPad の Safari は切れ端ごとに頭が付くので、継ぎ足すだけだと iPad で再生できない）。
   let all = [];
   try { all = (await recAll()) || []; } catch (e) { setStatus('録音を読めない: ' + e.message); return; }
   if (!all.length) { setStatus('保存できる録音がない'); $('btnRec').hidden = true; return; }
@@ -1485,12 +1636,17 @@ async function recSave(){
   const sessions = [...new Set(all.map(c => c.sess))];
   if (R.saveIdx >= sessions.length) R.saveIdx = 0;
   const sess = sessions[R.saveIdx]; const chunks = all.filter(c => c.sess === sess);
-  const type = chunks[0].type || 'audio/mp4'; const ext = /mp4/.test(type) ? 'm4a' : /webm/.test(type) ? 'webm' : 'bin';
-  const blob = new Blob(chunks.map(c => c.blob), { type });
+  const type = chunks[0].type || 'audio/mp4'; let ext = /mp4/.test(type) ? 'm4a' : /webm/.test(type) ? 'webm' : 'bin';
+  let blob = new Blob(chunks.map(c => c.blob), { type }), how = '';
+  if (/mp4/.test(type)) {
+    const hms = s => { s = Math.round(s); return Math.floor(s / 3600) + ':' + String(Math.floor(s / 60) % 60).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0'); };
+    try { const f = await mp4Flatten(chunks.map(c => c.blob)); if (f) { blob = f.blob; ext = 'm4a'; how = '・m4a に組み直し' + (f.pieces > 1 ? '（頭 ' + f.pieces + ' つを1つに）' : '') + '・長さ ' + hms(f.sec) + (f.cut ? '・途中で切れていた最後の断片は外した' : ''); } }
+    catch (e) { how = '・組み直せず元のまま（' + (e && e.message) + '）'; }
+  }
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = recFileName(all, sess, ext); document.body.appendChild(a); a.click();
   setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
   R.saveIdx++;
-  setStatus('録音を書き出した（' + (blob.size / 1048576).toFixed(1) + ' MB・' + chunks.length + ' 片' + (sessions.length > 1 ? '・' + R.saveIdx + '/' + sessions.length + ' 本目。もう一度押すと次の本' : '') + '）。全部保存できたら「クリア」で消す');
+  setStatus('録音を書き出した（' + (blob.size / 1048576).toFixed(1) + ' MB・' + chunks.length + ' 片' + how + (sessions.length > 1 ? '・' + R.saveIdx + '/' + sessions.length + ' 本目。もう一度押すと次の本' : '') + '）。全部保存できたら「クリア」で消す');
 }
 async function recCheck(){ try { const all = await recAll(); if (all && all.length) { $('btnRec').hidden = false; if (!A.running) setStatus('前の録音が残っている（' + all.length + ' 片）。「録音を保存」で書き出すか、「クリア」で消す'); } } catch (e) {} }
 $('btnRec').addEventListener('click', recSave);
